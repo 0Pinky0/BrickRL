@@ -1,0 +1,9 @@
+# Setuptools build
+/dist/
+/*.egg-info/
+
+# Python venv
+/venv/
+
+# IDE
+.idea/
