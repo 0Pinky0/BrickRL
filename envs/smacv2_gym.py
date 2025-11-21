@@ -103,7 +103,8 @@ class SmacV2Env(gym.Env):
     def step(self, action):
         reward, terminated, info = self._env.step(action)
         observation = self._get_observation()
-        return observation, reward, terminated, False, info
+        truncated = self._env._episode_steps >= self._env.episode_limit
+        return observation, reward, terminated, truncated, info
 
     def render(self):
         self._env.render()

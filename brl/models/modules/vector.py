@@ -7,10 +7,10 @@ from torch import nn
 
 
 def get_fc_layer(
-        in_dim,
-        out_dim,
-        orthogonal_init=True,
-        gain=1,
+        in_dim: int,
+        out_dim: int,
+        orthogonal_init: bool = True,
+        gain: float = 1,
 ):
     fc_layer = nn.Linear(in_dim, out_dim)
     if orthogonal_init:
@@ -24,9 +24,9 @@ def get_fc_layer(
 class MLPBlock(nn.Sequential):
     def __init__(
             self,
-            input_dim,
-            hidden_dim,
-            use_silu=False,
+            input_dim: int,
+            hidden_dim: int,
+            use_silu: bool = False,
     ):
         super().__init__(
             get_fc_layer(input_dim, hidden_dim, gain=math.sqrt(2)),
@@ -39,8 +39,8 @@ class MLPBlock(nn.Sequential):
 class MLPLayer(nn.Sequential):
     def __init__(
             self,
-            input_dim,
-            hidden_dim,
+            input_dim: int,
+            hidden_dim: int,
     ):
         super().__init__(
             nn.LayerNorm(input_dim),
@@ -52,8 +52,8 @@ class MLPLayer(nn.Sequential):
 class MLPEncoder(nn.Sequential):
     def __init__(
             self,
-            input_dim,
-            hidden_dims,
+            input_dim: int,
+            hidden_dims: list[int],
     ):
         layers = []
         _in = input_dim
@@ -71,9 +71,9 @@ class MLPEncoder(nn.Sequential):
 class ResidualBlock(nn.Module):
     def __init__(
             self,
-            hidden_dim,
-            inv_bottle_size=4,
-            use_layer_norm=True,
+            hidden_dim: int,
+            inv_bottle_size: int = 4,
+            use_layer_norm: bool = True,
     ):
         super().__init__()
         # ffn
@@ -96,11 +96,11 @@ class ResidualBlock(nn.Module):
 class SimbaEncoder(nn.Sequential):
     def __init__(
             self,
-            input_dim,
-            hidden_dim,
-            block_num,
-            inv_bottle_size=4,
-            tail_layer_norm=False,
+            input_dim: int,
+            hidden_dim: int,
+            block_num: int,
+            inv_bottle_size: int = 4,
+            tail_layer_norm: bool = False,
     ):
         blocks = []
         fc_layer = get_fc_layer(input_dim, hidden_dim)
@@ -115,10 +115,10 @@ class SimbaEncoder(nn.Sequential):
 class VectorResnet(nn.Sequential):
     def __init__(
             self,
-            hidden_dim,
-            block_num,
-            inv_bottle_size=4,
-            tail_layer_norm=False,
+            hidden_dim: int,
+            block_num: int,
+            inv_bottle_size: int = 4,
+            tail_layer_norm: bool = False,
     ):
         blocks = []
         for _ in range(block_num):
@@ -131,8 +131,8 @@ class VectorResnet(nn.Sequential):
 class VectorLogits(nn.Sequential):
     def __init__(
             self,
-            input_dim,
-            hidden_dim,
+            input_dim: int,
+            hidden_dim: int,
     ):
         super().__init__(
             nn.LayerNorm(input_dim),
