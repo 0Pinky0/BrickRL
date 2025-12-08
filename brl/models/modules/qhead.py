@@ -1,5 +1,6 @@
 import torch
 from torch import nn
+from torch.nn import functional as F
 
 
 class QHead(nn.Module):
@@ -56,6 +57,7 @@ class HLGaussQHead(nn.Module):
         )
 
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        probs = self.q_projection(x).reshape(*x.shape[:-1], self.action_dim, self.num_bins)
+        logits = self.q_projection(x).reshape(*x.shape[:-1], self.action_dim, self.num_bins)
+        probs = F.softmax(logits, dim=-1)
         centers = (self.support[:-1] + self.support[1:]) / 2
-        return torch.sum(probs * centers, dim=-1, keepdim=False), probs
+        return torch.sum(probs * centers, dim=-1, keepdim=False), logits

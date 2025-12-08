@@ -4,21 +4,21 @@ import torch
 from gymnasium import Env
 from gymnasium.vector import AsyncVectorEnv
 from tensordict import TensorDict
-from torch import nn
 
 
 class OnPolicyRunner:
     def __init__(
             self,
-            model,
+            agent,
             env_creator: Callable[[], Env],
             num_envs: int,
             rollout_len: int,
-            device: str,
+            device: torch.device,
     ):
+        self.device = device
         # Init model and env
         # TODO: Consider auto configurable models
-        self.agent = model
+        self.agent = agent
         self.rollout_len = rollout_len
         self._envs = AsyncVectorEnv(
             [env_creator for _ in range(num_envs)],
@@ -43,6 +43,7 @@ class OnPolicyRunner:
             .unsqueeze(0)
             .expand(rollout_len + 1, num_envs)
             .clone()
+            .to(self.device)
         )
         self._buffer_ptr = 0
         # Assign initial state
@@ -50,7 +51,15 @@ class OnPolicyRunner:
         self._replay_buffer['observation'][0] = init_obs
 
     def single_rollout(self):
-        for t in range(self.rollout_len):
-            actions = self.agent(self._replay_buffer['observation'][self._buffer_ptr])
-            obs, reward, terminal, truncated, _ = self._envs.step(actions)
+        self._buffer_ptr = 0
+        for _ in range(self.rollout_len):
+            actions = self.agent(
+                self._replay_buffer['observation'][self._buffer_ptr].to(self.agent.device)
+            ).to(self.device)
+            obs, reward, terminated, truncated, _ = self._envs.step(actions)
+            self._replay_buffer['reward'][self._buffer_ptr] = torch.from_numpy(reward)
+            self._replay_buffer['terminated'][self._buffer_ptr] = torch.from_numpy(terminated)
+            self._replay_buffer['truncated'][self._buffer_ptr] = torch.from_numpy(truncated)
             self._buffer_ptr += 1
+            self._replay_buffer['observation'][self._buffer_ptr] = obs
+

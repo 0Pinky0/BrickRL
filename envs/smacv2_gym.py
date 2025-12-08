@@ -90,7 +90,7 @@ class SmacV2Env(gym.Env):
         # cap = self._env.get_capabilities()
         avail_actions = self._get_avail_actions()
         observation = {
-            'obs': obs,
+            'obs': np.array(obs, dtype=np.float32),
             'avail_actions': avail_actions,
         }
         return observation

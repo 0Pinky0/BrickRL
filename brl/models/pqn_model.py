@@ -4,7 +4,7 @@ from torch import nn
 from .modules import ResidualBlock, SimbaEncoder, HLGaussQHead
 
 
-class PQNModel(nn.Module):
+class DQNModel(nn.Module):
     def __init__(
             self,
             input_dim: int,
@@ -29,5 +29,5 @@ class PQNModel(nn.Module):
 
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         logits = self.encoder(x)
-        q_val, q_probs = self.head(logits)
-        return q_val, q_probs
+        q_val, q_logits = self.head(logits)
+        return q_val, q_logits
