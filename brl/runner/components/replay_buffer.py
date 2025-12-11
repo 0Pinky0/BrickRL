@@ -5,8 +5,9 @@ This module provides a shared-memory replay buffer using PyTorch TensorDict
 for efficient multi-process communication in RL training.
 """
 
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
+import numpy as np
 import torch
 import torch.multiprocessing as mp
 from gymnasium import Env
@@ -66,6 +67,8 @@ class EpisodicReplayBuffer:
         self._action_ready_events = [mp.Event() for _ in range(self.num_trajectories)]
 
         # Move to shared memory
+        for traj_id in range(self.num_trajectories):
+            self._free_trajectories_queue.put(traj_id)
         self._buffer.share_memory_()
         self._step_ptrs.share_memory_()
 
@@ -106,7 +109,7 @@ class EpisodicReplayBuffer:
         """Request and reset a trajectory from the underlying buffer."""
         traj_idx = self._free_trajectories_queue.get()
         self._step_ptrs[traj_idx] = 0
-        self._buffer[traj_idx].fill_(0)
+        self._buffer[traj_idx].zero_()
         return traj_idx
 
     def yield_trajectory(self, traj_idx: int):
@@ -124,14 +127,26 @@ class EpisodicReplayBuffer:
         self._action_ready_events[traj_idx].clear()
         return action.cpu().tolist()
 
-    def write_action(
+    def fetch_action_request(self):
+        return self._action_request_queue.get()
+
+    def fetch_available_trajectory(self):
+        return self._ready_trajectories_queue.get()
+
+    def release_trajectories(self, traj_indices: torch.Tensor):
+        for traj_idx in traj_indices:
+            self._free_trajectories_queue.put(traj_idx)
+
+    def write_actions(
             self,
-            traj_idx: int,
-            action: torch.Tensor,
+            traj_indices: torch.Tensor,
+            actions: dict[str, torch.Tensor] | TensorDict,
     ):
         """Write an action to the underlying buffer."""
-        step = self._step_ptrs[traj_idx].item()
-        self._buffer['action'][traj_idx, step] = action
+        step = self._step_ptrs[traj_indices]
+        self._buffer[traj_indices, step].update_(actions)
+        for traj_idx in traj_indices:
+            self._action_ready_events[traj_idx].set()
 
     def write_transition(
             self,
@@ -154,6 +169,8 @@ class EpisodicReplayBuffer:
         step = self._step_ptrs[traj_idx].item()
 
         # Write observation
+        if isinstance(observation, np.ndarray):
+            observation = torch.from_numpy(observation).to(self.device)
         self._buffer['observation'][traj_idx, step] = observation
         self._buffer['valid'][traj_idx, step] = True
 
@@ -164,12 +181,12 @@ class EpisodicReplayBuffer:
             self._buffer['terminated'][traj_idx, prev_step] = terminated
             self._buffer['truncated'][traj_idx, prev_step] = truncated
 
-    def get_observations_batch(
+    def get_batch(
             self,
             traj_indices: torch.Tensor,
     ) -> TensorDict:
         """Get current observations for multiple trajectories."""
         steps = self._step_ptrs[traj_indices]
         # Gather observations at current step for each trajectory
-        observations = self._buffer['observation'][traj_indices, steps]
+        observations = self._buffer[traj_indices, steps]
         return observations

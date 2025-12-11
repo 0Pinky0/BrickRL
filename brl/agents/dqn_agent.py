@@ -34,37 +34,27 @@ class DQNAgent(AgentBase):
     ):
         super().__init__(model, device)
 
-    def forward_exploit(self, batch: TensorDict, **kwargs):
+    def exploit(self, batch: TensorDict, **kwargs):
         observation = batch['observation']
         with torch.no_grad():
             # DQN inference
-            q_values = self.model(observation['obs'])
-            # Apply action mask
-            avail_actions = observation['avail_actions'].to(self.device)
-            actions = torch.argmax(q_values - avail_actions * 1e8, dim=-1)
+            q_values = self.model(observation)
+            actions = torch.argmax(q_values, dim=-1)
         return {
             'action': actions,
         }
 
-    def forward_explore(self, batch: TensorDict):
+    def explore(self, batch: TensorDict, **kwargs):
         observation = batch['observation']
         with torch.no_grad():
-            q_values = self.model(observation['obs'])
-            avail_actions = observation['avail_actions'].to(self.device)
-            actions = torch.argmax(q_values - avail_actions * 1e8, dim=-1)
+            epsilons = 0.4
+            q_values = self.model(observation)
+            greedy_actions = torch.argmax(q_values, dim=-1, keepdim=True)
+            num_actions = q_values.shape[-1]
             # Produce random actions
-            leading_size, action_size = avail_actions.shape[:-1], avail_actions.shape[-1]
-            action_probs = avail_actions.float().view(-1, action_size)
-            action_probs = action_probs / action_probs.sum(dim=-1, keepdim=True)
-            random_actions = torch.multinomial(action_probs, num_samples=1).reshape(*leading_size)
-            # Select by epsilons
-            epsilons = self._get_epsilons(leading_size[0]).unsqueeze(-1).expand_as(random_actions)
-            random_probs = torch.rand(leading_size, device=self.device)
-            actions = torch.where(
-                random_probs < epsilons,
-                random_actions,
-                actions
-            )
+            action_probs = torch.full_like(q_values, epsilons / num_actions, device=self.device)
+            action_probs.scatter_(-1, greedy_actions, 1 - epsilons + epsilons / num_actions)
+            actions = torch.multinomial(action_probs, num_samples=1).squeeze(-1)
         return {
             'action': actions,
         }

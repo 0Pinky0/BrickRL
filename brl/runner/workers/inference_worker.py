@@ -49,7 +49,6 @@ class InferenceWorker(Worker):
 
     def _on_start(self):
         # Initialize model
-        self.agent.model
         self.agent.model.eval()
 
         # Initial weight sync
@@ -61,16 +60,17 @@ class InferenceWorker(Worker):
     def _on_work(self):
         processed_traj = []
         for _ in range(self.inference_batch_size):
-            request_traj = self._replay_buffer._action_request_queue.get()
+            request_traj = self._replay_buffer.fetch_action_request()
             processed_traj.append(request_traj)
 
-        traj_indices = torch.tensor(processed_traj, dtype=torch.long, device=self.device)
-        observation = self._replay_buffer.get_observations_batch(traj_indices)
-        pass
+        traj_indices = torch.tensor(processed_traj, dtype=torch.long)
+        infer_batch = self._replay_buffer.get_batch(traj_indices)
+        agent_outputs = self.agent(infer_batch)
+        self._replay_buffer.write_actions(traj_indices, agent_outputs)
 
         # Periodic weight sync
         self._batches_processed += 1
-        if self._batches_processed % self.config.weight_sync_interval == 0:
+        if self._batches_processed % self.weight_sync_interval == 0:
             self._sync_weights()
 
     def _sync_weights(self):

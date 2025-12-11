@@ -1,5 +1,5 @@
 import logging
-import multiprocessing as mp
+import torch.multiprocessing as mp
 from typing import Optional, Callable, Type
 
 import gymnasium as gym
