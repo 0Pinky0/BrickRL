@@ -4,12 +4,12 @@ from torch import nn
 from .modules import ResidualBlock, SimbaEncoder, HLGaussQHead
 
 
-class DQNModel(nn.Module):
+class DistributionalDQNModel(nn.Module):
     def __init__(
             self,
             input_dim: int,
-            hidden_dim: int,
             action_dim: int,
+            hidden_dim: int = 128,
             block_num: int = 2,
             num_bins: int = 21,
             min_value: float = -100,

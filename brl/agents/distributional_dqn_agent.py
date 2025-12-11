@@ -1,18 +1,18 @@
 import torch
 from torch import nn
 
+from .agent_base import AgentBase
 
-class PPOAgent:
+
+class DistributionalDQNAgent(AgentBase):
     def __init__(
             self,
             model: nn.Module,
             device: torch.device,
     ):
-        self.model = model.to(device)
-        self.device = device
+        super().__init__(model, device)
 
     def __call__(self, obs, greedy=False):
-        # [Batch, Agent, Action]
         q_values, q_probs = self.model(obs['obs'])
         avail_actions = obs['avail_actions'].to(self.device)
         actions = torch.argmax(q_values - avail_actions * 1e8, dim=-1)
@@ -31,3 +31,9 @@ class PPOAgent:
                 actions
             )
         return actions
+
+    def _get_epsilons(self, n: int, eps: float = 0.4, alpha: float = 7.0):
+        eps = torch.tensor(eps, device=self.device)
+        ids = torch.arange(0, n, device=self.device)
+        epsilons = eps ** (1 + ids / (n - 1) * alpha)
+        return epsilons

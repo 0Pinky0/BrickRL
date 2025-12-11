@@ -30,54 +30,21 @@ Data Flow:
     6. InferenceWorkers periodically sync from SharedWeights
 """
 
+import time
+from typing import Optional, Callable, Dict, Any
+
 import torch
 import torch.multiprocessing as mp
-from torch import nn
-from typing import Optional, Callable, Dict, Any, List
-from dataclasses import dataclass, field
 from gymnasium import Env
-import time
-
-from .components.shared_buffer import SharedReplayBuffer, SharedModelWeights, BufferConfig
-from brl.runner.workers.inference_worker import InferenceWorkerPool
-from brl.runner.workers.rollout_worker import RolloutWorkerPool, RolloutWorkerConfig
-from .components.learner_worker import LearnerWorker, LearnerWorkerConfig, create_default_train_step
 from tensordict import TensorDict
+from torch import nn
+
+from .components import EpisodicReplayBuffer, SharedModelWeights
+from .workers import InferenceWorkerPool, RolloutWorkerPool, LearnerWorker
+from ..agents.agent_base import AgentBase
 
 
-@dataclass
-class EpisodicCollectorConfig:
-    """Configuration for the episodic collector system."""
-
-    # Buffer configuration
-    num_trajectories: int = 64  # Total trajectory slots in buffer
-    max_episode_steps: int = 200  # Maximum steps per episode
-
-    # Worker counts
-    num_inference_workers: int = 2  # Number of inference worker processes
-    num_rollout_workers: int = 8  # Number of rollout worker processes
-
-    # Inference configuration
-    inference_devices: List[str] = field(default_factory=lambda: ["cpu"])
-    inference_batch_timeout: float = 0.01  # Seconds to wait for batch
-    inference_weight_sync_interval: int = 10  # Sync weights every N batches
-    max_inference_batch_size: int = 32
-
-    # Rollout configuration
-    rollout_inference_timeout: float = 1.0  # Timeout for inference requests
-
-    # Learner configuration
-    learner_batch_size: int = 32  # Trajectories per training batch
-    learner_device: str = "cuda" if torch.cuda.is_available() else "cpu"
-    weight_update_interval: int = 1  # Update shared weights every N batches
-    learner_log_interval: int = 10  # Log every N batches
-    learner_collection_timeout: float = 1.0
-
-    # System configuration
-    buffer_device: str = "cpu"  # Device for shared buffer
-
-
-class EpisodicCollector:
+class EpisodicRunner:
     """
     Main orchestrator for episodic data collection and training.
 
@@ -100,7 +67,7 @@ class EpisodicCollector:
         ...     # Your loss computation here
         ...     return loss
         >>>
-        >>> collector = EpisodicCollector(
+        >>> collector = EpisodicRunner(
         ...     config=config,
         ...     env_creator=env_creator,
         ...     model=model,
@@ -114,9 +81,8 @@ class EpisodicCollector:
 
     def __init__(
             self,
-            config: EpisodicCollectorConfig,
             env_creator: Callable[[], Env],
-            model: nn.Module,
+            agent: AgentBase,
             optimizer: torch.optim.Optimizer,
             loss_fn: Callable[[nn.Module, TensorDict, torch.Tensor], torch.Tensor],
             model_factory: Optional[Callable[[], nn.Module]] = None,
@@ -137,9 +103,9 @@ class EpisodicCollector:
             train_step_fn: Optional custom training step function
             max_grad_norm: Optional gradient clipping norm
         """
-        self.config = config
         self.env_creator = env_creator
-        self.model = model
+        self.agent = agent
+        self.model = agent.model
         self.optimizer = optimizer
         self.loss_fn = loss_fn
         self.max_grad_norm = max_grad_norm
@@ -185,8 +151,9 @@ class EpisodicCollector:
             )
 
         # Components (created on start)
-        self._shared_buffer: Optional[SharedReplayBuffer] = None
+        self._shared_buffer: Optional[EpisodicReplayBuffer] = None
         self._shared_weights: Optional[SharedModelWeights] = None
+
         self._inference_pool: Optional[InferenceWorkerPool] = None
         self._rollout_pool: Optional[RolloutWorkerPool] = None
         self._learner: Optional[LearnerWorker] = None
@@ -207,13 +174,7 @@ class EpisodicCollector:
         self._shutdown_event = mp.Event()
 
         # Create shared buffer
-        buffer_config = BufferConfig(
-            num_trajectories=self.config.num_trajectories,
-            max_episode_steps=self.config.max_episode_steps,
-            device=self.config.buffer_device,
-        )
-        self._shared_buffer = SharedReplayBuffer(
-            config=buffer_config,
+        self._shared_buffer = EpisodicReplayBuffer(
             env_creator=self.env_creator,
         )
         print(f"[EpisodicCollector] Created shared buffer "
@@ -385,7 +346,7 @@ def make_episodic_collector(
         max_episode_steps: int = 200,
         learner_batch_size: int = 32,
         **kwargs,
-) -> EpisodicCollector:
+) -> EpisodicRunner:
     """
     Create an episodic collector with sensible defaults.
 
@@ -413,7 +374,7 @@ def make_episodic_collector(
         **kwargs,
     )
 
-    return EpisodicCollector(
+    return EpisodicRunner(
         config=config,
         env_creator=env_creator,
         model=model,

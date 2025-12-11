@@ -1,22 +1,57 @@
 import torch
+from tensordict import TensorDict
 from torch import nn
 
+from .agent_base import AgentBase
+from ..models.modules import SimbaEncoder, DuelingQHead
 
-class DQNAgent:
+
+class DQNModel(nn.Module):
+    def __init__(
+            self,
+            input_dim: int,
+            action_dim: int,
+            hidden_dim: int = 128,
+            block_num: int = 2,
+    ):
+        super().__init__()
+        self.encoder = SimbaEncoder(
+            input_dim, hidden_dim, block_num, tail_layer_norm=True
+        )
+        self.head = DuelingQHead(hidden_dim, action_dim)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        logits = self.encoder(x)
+        q_values = self.head(logits)
+        return q_values
+
+
+class DQNAgent(AgentBase):
     def __init__(
             self,
             model: nn.Module,
             device: torch.device,
     ):
-        self.model = model.to(device)
-        self.device = device
+        super().__init__(model, device)
 
-    def __call__(self, obs, greedy=False):
-        # [Batch, Agent, Action]
-        q_values, q_probs = self.model(obs['obs'])
-        avail_actions = obs['avail_actions'].to(self.device)
-        actions = torch.argmax(q_values - avail_actions * 1e8, dim=-1)
-        if not greedy:
+    def forward_exploit(self, batch: TensorDict, **kwargs):
+        observation = batch['observation']
+        with torch.no_grad():
+            # DQN inference
+            q_values = self.model(observation['obs'])
+            # Apply action mask
+            avail_actions = observation['avail_actions'].to(self.device)
+            actions = torch.argmax(q_values - avail_actions * 1e8, dim=-1)
+        return {
+            'action': actions,
+        }
+
+    def forward_explore(self, batch: TensorDict):
+        observation = batch['observation']
+        with torch.no_grad():
+            q_values = self.model(observation['obs'])
+            avail_actions = observation['avail_actions'].to(self.device)
+            actions = torch.argmax(q_values - avail_actions * 1e8, dim=-1)
             # Produce random actions
             leading_size, action_size = avail_actions.shape[:-1], avail_actions.shape[-1]
             action_probs = avail_actions.float().view(-1, action_size)
@@ -30,7 +65,9 @@ class DQNAgent:
                 random_actions,
                 actions
             )
-        return actions
+        return {
+            'action': actions,
+        }
 
     def _get_epsilons(self, n: int, eps: float = 0.4, alpha: float = 7.0):
         eps = torch.tensor(eps, device=self.device)
