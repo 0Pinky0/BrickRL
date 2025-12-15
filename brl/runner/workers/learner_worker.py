@@ -25,11 +25,10 @@ class LearnerWorker(Worker):
         self._train_batch_size = train_batch_size
 
         self._train_step = 0
-        super().__init__(f'LearnerWorker', shutdown_event, logger)
+        super().__init__(f'LearnerWorker', shutdown_event)
 
     def _on_start(self):
-        # self._upload_weights()
-        pass
+        self._upload_weights()
 
     def _on_shutdown(self):
         pass
@@ -43,7 +42,7 @@ class LearnerWorker(Worker):
 
         traj_indices = torch.tensor(processed_traj, dtype=torch.long)
         train_batch = self._replay_buffer.get_batch(traj_indices)
-        # self._upload_weights()
+        self._upload_weights()
 
         self._replay_buffer.release_trajectories(traj_indices)
         self._train_step += 1

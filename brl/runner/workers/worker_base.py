@@ -1,7 +1,8 @@
-import logging
+import threading
 from typing import Optional, Type
 
 import torch.multiprocessing as mp
+
 from ...utils import logger as brl_logger
 
 
@@ -10,16 +11,27 @@ class Worker:
     Workers that handle specific tasks on subprocess.
     """
 
+    class WorkerIdCounter:
+        _id_book: dict[str, int] = dict()
+        _lock = threading.Lock()
+
+        @classmethod
+        def get_next_id(cls, worker_name: str) -> int:
+            with cls._lock:
+                next_id = cls._id_book.get(worker_name, 0)
+                cls._id_book[worker_name] = next_id + 1
+                return next_id
+
     def __init__(
             self,
             worker_name: str,
             shutdown_event: Type[mp.Event],
-            logger: Optional[logging.Logger] = None,
     ):
+        self.worker_id = self.WorkerIdCounter.get_next_id(worker_name)
         self.shutdown_event = shutdown_event
 
-        self._logger = logger or brl_logger
-        self._worker_name = worker_name
+        self._logger = brl_logger
+        self._worker_name = f'{worker_name}-{self.worker_id}'
         self._process: Optional[mp.Process] = None
 
     def start(self):
@@ -54,6 +66,14 @@ class Worker:
 
     def _run(self):
         """Main worker loop (runs in subprocess)."""
+        # Let the main process handle Ctrl+C. This prevents noisy KeyboardInterrupt
+        # tracebacks from blocking calls (Queue.get/Event.wait) inside subprocesses.
+        try:
+            import signal
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+        except Exception:
+            pass
+
         self._on_start()
         self._logger.info(f"[{self._worker_name}] Started")
 
@@ -61,14 +81,15 @@ class Worker:
             while not self.shutdown_event.is_set():
                 self._on_work()
 
-        except Exception as e:
-            self._logger.info(f"[{self._worker_name}] Error: {e}")
-            import traceback
-            traceback.print_exc()
+        except BaseException as e:
+            # Don't dump a full traceback for clean shutdown paths; just log.
+            self._logger.info(f"[{self._worker_name}] Stopped due to: {type(e).__name__}: {e}")
+            # import traceback
+            # traceback.print_exc()
 
         finally:
-            self._on_shutdown()
             self._logger.info(f"[{self._worker_name}] Shutting down")
+            self._on_shutdown()
 
 
 class WorkerPool:

@@ -29,7 +29,6 @@ class InferenceWorker(Worker):
             shared_weights: SharedModelWeights,
             replay_buffer: EpisodicReplayBuffer,
             inference_batch_size: int,
-            weight_sync_interval: int,
             shutdown_event: Type[mp.Event],
     ):
         self.agent = agent
@@ -38,14 +37,10 @@ class InferenceWorker(Worker):
         self.device = torch.device(replay_buffer.device)
 
         self.inference_batch_size = inference_batch_size
-        self.weight_sync_interval = weight_sync_interval
 
         self._local_weight_version = -1
         self._batches_processed = 0
-
-        worker_id = 0
-        self.shutdown_event = shutdown_event
-        super().__init__(f'InferenceWorker-{worker_id}', shutdown_event)
+        super().__init__('InferenceWorker', shutdown_event)
 
     def _on_start(self):
         # Initialize model
@@ -55,7 +50,7 @@ class InferenceWorker(Worker):
         self._sync_weights()
 
     def _on_shutdown(self):
-        pass
+        return
 
     def _on_work(self):
         processed_traj = []
@@ -68,10 +63,7 @@ class InferenceWorker(Worker):
         agent_outputs = self.agent(infer_batch)
         self._replay_buffer.write_actions(traj_indices, agent_outputs)
 
-        # Periodic weight sync
-        self._batches_processed += 1
-        if self._batches_processed % self.weight_sync_interval == 0:
-            self._sync_weights()
+        self._sync_weights()
 
     def _sync_weights(self):
         """Synchronize weights from shared memory."""
@@ -96,7 +88,6 @@ class InferenceWorkerPool(WorkerPool):
             shared_weights: SharedModelWeights,
             replay_buffer: EpisodicReplayBuffer,
             inference_batch_size: int,
-            weight_sync_interval: int,
     ):
         self._shutdown_event = mp.Event()
         super().__init__(
@@ -105,5 +96,4 @@ class InferenceWorkerPool(WorkerPool):
             shared_weights=shared_weights,
             replay_buffer=replay_buffer,
             inference_batch_size=inference_batch_size,
-            weight_sync_interval=weight_sync_interval,
         )

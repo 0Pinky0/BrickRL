@@ -1,8 +1,8 @@
 import logging
-import torch.multiprocessing as mp
 from typing import Optional, Callable, Type
 
 import gymnasium as gym
+import torch.multiprocessing as mp
 
 from .worker_base import Worker, WorkerPool
 from ..components.replay_buffer import EpisodicReplayBuffer
@@ -15,7 +15,6 @@ class RolloutWorker(Worker):
             replay_buffer: EpisodicReplayBuffer,
             shutdown_event: Type[mp.Event],
             env_kwargs: Optional[dict] = None,
-            logger: Optional[logging.Logger] = None,
     ):
         self._env_kwargs = {}
         if isinstance(env_kwargs, dict):
@@ -26,8 +25,7 @@ class RolloutWorker(Worker):
         self._env: Optional[gym.Env] = None
         self._traj_id = 0
         self._max_step = self._replay_buffer.max_episode_steps
-        worker_id = 0
-        super().__init__(f'RolloutWorker-{worker_id}', shutdown_event, logger)
+        super().__init__('RolloutWorker', shutdown_event)
 
     def _on_start(self):
         self._env = self._env_creator(**self._env_kwargs)
@@ -57,7 +55,7 @@ class RolloutWorker(Worker):
             # Judge if done
             done = terminated | truncated
         self._replay_buffer.yield_trajectory(self._traj_id)
-        self._logger.info(f'[{self._worker_name}] Episodic Return: {episodic_return}')
+        # self._logger.info(f'[{self._worker_name}] Episodic Return: {episodic_return}')
 
 
 class RolloutWorkerPool(WorkerPool):
@@ -69,7 +67,7 @@ class RolloutWorkerPool(WorkerPool):
             env_creator: Callable[[...], gym.Env],
             replay_buffer: EpisodicReplayBuffer,
             env_kwargs: Optional[dict] = None,
-            logger: Optional[logging.Logger] = None,
+            # logger: Optional[logging.Logger] = None,
     ):
         self._shutdown_event = mp.Event()
         super().__init__(
@@ -77,5 +75,5 @@ class RolloutWorkerPool(WorkerPool):
             env_creator=env_creator,
             replay_buffer=replay_buffer,
             env_kwargs=env_kwargs,
-            logger=logger,
+            # logger=logger,
         )
