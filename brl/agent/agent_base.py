@@ -19,6 +19,7 @@ class AgentBase(ABC):
             model: nn.Module,
             device: torch.device,
     ):
+        # TODO: add support for multiple models
         self.model = model.to(device)
         self.device = device
 

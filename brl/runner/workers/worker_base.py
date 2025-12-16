@@ -33,6 +33,9 @@ class Worker:
         self._logger = brl_logger
         self._worker_name = f'{worker_name}-{self.worker_id}'
         self._process: Optional[mp.Process] = None
+        # Ready barrier: set in subprocess after _on_start() completes.
+        # NOTE: This Event is created in the parent process and shared with the subprocess.
+        self._ready_event = mp.Event()
 
     def start(self):
         """Start worker process."""
@@ -51,6 +54,10 @@ class Worker:
         """Terminate worker process."""
         if self._process is not None and self._process.is_alive():
             self._process.terminate()
+
+    def wait_ready(self, timeout: Optional[float] = None) -> bool:
+        """Wait until the worker finished initialization in its subprocess."""
+        return self._ready_event.wait(timeout)
 
     def _on_start(self):
         """Handle events before work loop start. (initialize model, create envs, etc.)"""
@@ -74,8 +81,13 @@ class Worker:
         except Exception:
             pass
 
-        self._on_start()
-        self._logger.info(f"[{self._worker_name}] Started")
+        try:
+            self._on_start()
+            self._ready_event.set()
+            self._logger.info(f"[{self._worker_name}] Started")
+        except BaseException as e:
+            self._logger.info(f"[{self._worker_name}] Failed to start: {type(e).__name__}: {e}")
+            return
 
         try:
             while not self.shutdown_event.is_set():
@@ -84,8 +96,8 @@ class Worker:
         except BaseException as e:
             # Don't dump a full traceback for clean shutdown paths; just log.
             self._logger.info(f"[{self._worker_name}] Stopped due to: {type(e).__name__}: {e}")
-            # import traceback
-            # traceback.print_exc()
+            import traceback
+            traceback.print_exc()
 
         finally:
             self._logger.info(f"[{self._worker_name}] Shutting down")
@@ -131,3 +143,12 @@ class WorkerPool:
         # Force terminate any remaining
         for worker in self._workers:
             worker.terminate()
+
+    def wait_ready(self, timeout: Optional[float] = None) -> bool:
+        """Wait until all workers finished initialization."""
+        if not self._workers:
+            return True
+        per_worker = None
+        if timeout is not None:
+            per_worker = timeout / max(1, len(self._workers))
+        return all(w.wait_ready(timeout=per_worker) for w in self._workers)

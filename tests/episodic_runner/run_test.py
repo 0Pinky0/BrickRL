@@ -4,7 +4,8 @@ import gymnasium as gym
 import torch
 from torch import multiprocessing as mp
 
-from brl.agents.dqn_agent import DQNAgent, DQNModel
+from brl.agent.dqn_agent import DQNAgent, DQNModel
+from brl.learner.value.dqn_loss import DQNLoss
 from brl.runner import EpisodicRunner
 
 logging.basicConfig(level=logging.INFO)
@@ -26,10 +27,10 @@ if __name__ == '__main__':
     runner = EpisodicRunner(
         env_creator,
         dqn_agent,
-        lambda x: x,
+        loss_module=DQNLoss(dqn_agent, gamma=0.9, lambda_=0.4),
         device=device,
         max_episode_steps=200,
-        num_envs=16,
+        num_envs=8,
         num_actors=2,
         infer_batch_size=4,
         train_batch_size=16,

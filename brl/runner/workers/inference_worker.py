@@ -11,7 +11,7 @@ import torch.multiprocessing as mp
 
 from .worker_base import Worker, WorkerPool
 from ..components import EpisodicReplayBuffer, SharedModelWeights
-from ...agents import AgentBase
+from ...agent import AgentBase
 
 
 class InferenceWorker(Worker):

@@ -1,11 +1,11 @@
 import torch
 from tqdm import trange
 
-from benchmarks.BrickRL.brl.models.pqn_model import DQNModel
+from benchmarks.BrickRL.brl.model.pqn_model import DQNModel
 from benchmarks.BrickRL.brl.runner.on_policy_runner import OnPolicyRunner
 from benchmarks.BrickRL.envs.smacv2_gym import SmacV2Env
-from brl.agents.dqn_agent import DQNAgent
-from brl.objectives.hl_gauss import HLGaussLoss
+from brl.agent.dqn_agent import DQNAgent
+from brl.learner.utils.hl_gauss import HLGaussLoss
 
 import tqdm
 

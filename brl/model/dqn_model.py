@@ -14,7 +14,7 @@ class DQNModel(nn.Module):
     ):
         super().__init__()
         self.encoder = SimbaEncoder(
-            input_dim, hidden_dim, block_num, tail_layer_norm=True
+            input_dim, hidden_dim, block_num, tail_layer_norm=True,
         )
         self.head = DuelingQHead(hidden_dim, action_dim)
 

@@ -31,17 +31,16 @@ Data Flow:
 """
 
 import time
-from typing import Optional, Callable, Dict, Any
+from typing import Optional, Callable, Any
 
 import torch
 import torch.multiprocessing as mp
 from gymnasium import Env
-from tensordict import TensorDict
-from torch import nn
 
 from .components import EpisodicReplayBuffer, SharedModelWeights
 from .workers import InferenceWorkerPool, RolloutWorkerPool, LearnerWorker
-from ..agents.agent_base import AgentBase
+from ..agent.agent_base import AgentBase
+from ..learner.objective_base import LossModule
 from ..utils import logger as brl_logger
 
 
@@ -57,7 +56,7 @@ class EpisodicRunner:
             self,
             env_creator: Callable[[], Env],
             agent: AgentBase,
-            loss_module: Callable[[nn.Module, TensorDict, torch.Tensor], torch.Tensor],
+            loss_module: LossModule,
             device: torch.device,
             max_episode_steps: int,
             num_envs: int,
@@ -74,7 +73,7 @@ class EpisodicRunner:
         """
         self.env_creator = env_creator
         self.agent = agent
-        self.loss_fn = loss_module
+        self.loss_module = loss_module
         self.device = device
 
         self.max_episode_steps = max_episode_steps
@@ -179,12 +178,22 @@ class EpisodicRunner:
             self.agent,
             self._weight_server,
             self._replay_buffer,
+            self.loss_module,
             16,
-            mp.Event()
+            self._shutdown_event,
         )
         self._rollout_pool.start()
         self._inference_pool.start()
         self._learner.start()
+
+        # Wait for subprocess initialization to complete
+        ready_timeout_s = 60.0
+        if self._rollout_pool is not None and not self._rollout_pool.wait_ready(timeout=ready_timeout_s):
+            raise RuntimeError("Rollout workers failed to initialize in time")
+        if self._inference_pool is not None and not self._inference_pool.wait_ready(timeout=ready_timeout_s):
+            raise RuntimeError("Inference workers failed to initialize in time")
+        if self._learner is not None and not self._learner.wait_ready(timeout=ready_timeout_s):
+            raise RuntimeError("Learner worker failed to initialize in time")
 
         self._started = True
         self._start_time = time.time()

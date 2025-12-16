@@ -1,9 +1,12 @@
+from typing import Any
+
 import torch
 from tensordict import TensorDict
-from torch import nn
+from torch import nn, Tensor
+from torch.distributions import Categorical
 
 from .agent_base import AgentBase
-from ..models.modules import SimbaEncoder, DuelingQHead
+from ..model.modules import SimbaEncoder, DuelingQHead
 
 
 class DQNModel(nn.Module):
@@ -34,37 +37,36 @@ class DQNAgent(AgentBase):
     ):
         super().__init__(model, device)
 
-    def exploit(self, batch: TensorDict, **kwargs):
+    def get_q_values(self, batch: TensorDict) -> torch.Tensor:
         observation = batch['observation']
+        q_values = self.model(observation)
+        return q_values
+
+    @staticmethod
+    def sample_action_from_q(q_values: torch.Tensor, epsilons: torch.Tensor | float) -> tuple[Tensor, Tensor]:
+        num_actions = q_values.shape[-1]
+        greedy_actions = torch.argmax(q_values, dim=-1, keepdim=True)
+        # Produce random actions
+        action_probs = epsilons / torch.full_like(q_values, num_actions, device=q_values.device)
+        action_probs.scatter_(-1, greedy_actions, 1 - epsilons + epsilons / num_actions)
+        action_dist = Categorical(probs=action_probs)
+        actions = action_dist.sample()
+        return actions, action_probs
+
+    def exploit(self, batch: TensorDict, **kwargs):
         with torch.no_grad():
             # DQN inference
-            q_values = self.model(observation['obs'])
-            # Apply action mask
-            avail_actions = observation['avail_actions'].to(self.device)
-            actions = torch.argmax(q_values - avail_actions * 1e8, dim=-1)
+            q_values = self.get_q_values(batch)
+            actions = torch.argmax(q_values, dim=-1)
         return {
             'action': actions,
         }
 
     def explore(self, batch: TensorDict, **kwargs):
-        observation = batch['observation']
         with torch.no_grad():
-            q_values = self.model(observation['obs'])
-            avail_actions = observation['avail_actions'].to(self.device)
-            actions = torch.argmax(q_values - avail_actions * 1e8, dim=-1)
-            # Produce random actions
-            leading_size, action_size = avail_actions.shape[:-1], avail_actions.shape[-1]
-            action_probs = avail_actions.float().view(-1, action_size)
-            action_probs = action_probs / action_probs.sum(dim=-1, keepdim=True)
-            random_actions = torch.multinomial(action_probs, num_samples=1).reshape(*leading_size)
-            # Select by epsilons
-            epsilons = self._get_epsilons(leading_size[0]).unsqueeze(-1).expand_as(random_actions)
-            random_probs = torch.rand(leading_size, device=self.device)
-            actions = torch.where(
-                random_probs < epsilons,
-                random_actions,
-                actions
-            )
+            epsilons = 0.4
+            q_values = self.get_q_values(batch)
+            actions, action_probs = self.sample_action_from_q(q_values, epsilons)
         return {
             'action': actions,
         }

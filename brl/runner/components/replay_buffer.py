@@ -187,6 +187,14 @@ class EpisodicReplayBuffer:
     ) -> TensorDict:
         """Get current observations for multiple trajectories."""
         steps = self._step_ptrs[traj_indices]
-        # Gather observations at current step for each trajectory
-        observations = self._buffer[traj_indices, steps]
-        return observations
+        # Gather info at current step for each trajectory
+        batch = self._buffer[traj_indices, steps]
+        return batch
+
+    def get_trajectories(
+            self,
+            traj_indices: torch.Tensor,
+    ) -> TensorDict:
+        """Get current observations for multiple trajectories."""
+        trajs = self._buffer[traj_indices]
+        return trajs
