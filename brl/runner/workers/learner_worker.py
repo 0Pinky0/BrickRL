@@ -19,6 +19,7 @@ class LearnerWorker(Worker):
             loss_module: LossModule,
             train_batch_size: int,
             shutdown_event: Type[mp.Event],
+            report_queue: Optional[mp.Queue] = None,
             learning_rate: float = 3e-4,
             logger: Optional[logging.Logger] = None,
     ):
@@ -31,7 +32,7 @@ class LearnerWorker(Worker):
         self._optimizer = torch.optim.Adam(self._agent.model.parameters(), lr=learning_rate)
 
         self._train_step = 0
-        super().__init__(f'LearnerWorker', shutdown_event)
+        super().__init__(f'LearnerWorker', shutdown_event, report_queue)
 
     def _on_start(self):
         self._upload_weights()
@@ -45,6 +46,7 @@ class LearnerWorker(Worker):
         loss = outputs['loss']
         loss.backward()
         self._optimizer.step()
+        return outputs
 
     def _on_work(self):
         # Request available trajectory
@@ -55,12 +57,19 @@ class LearnerWorker(Worker):
 
         traj_indices = torch.tensor(processed_traj, dtype=torch.long)
         train_batch = self._replay_buffer.get_trajectories(traj_indices)
-        self._learn_step(train_batch)
+        outputs = self._learn_step(train_batch)
         self._upload_weights()
 
         self._replay_buffer.release_trajectories(traj_indices)
         self._train_step += 1
-        self._logger.info(f'Train step {self._train_step}')
+        # self._logger.info(f'Train step {self._train_step}')
+
+        self.report(
+            key='loss',
+            value=outputs['loss'].item(),
+            step=self._train_step,
+            agg='mean'  # Average loss over the window
+        )
 
     def _upload_weights(self):
         self._shared_weights.update_weights(self._agent.model)

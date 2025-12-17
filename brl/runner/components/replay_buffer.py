@@ -145,8 +145,9 @@ class EpisodicReplayBuffer:
         """Write an action to the underlying buffer."""
         step = self._step_ptrs[traj_indices]
         self._buffer[traj_indices, step].update_(actions)
-        for traj_idx in traj_indices:
-            self._action_ready_events[traj_idx].set()
+        # Events are set by the caller (InferenceWorker) now to handle partial batches logic
+        # for traj_idx in traj_indices:
+        #     self._action_ready_events[traj_idx].set()
 
     def write_transition(
             self,
@@ -167,6 +168,12 @@ class EpisodicReplayBuffer:
             truncated: Environment truncated flag
         """
         step = self._step_ptrs[traj_idx].item()
+
+        # Sanity check for index
+        if step > self.max_episode_steps:
+            # Should normally not happen if rollout worker checks terminated | truncated
+            # But let's protect against writing out of bounds
+            return
 
         # Write observation
         if isinstance(observation, np.ndarray):

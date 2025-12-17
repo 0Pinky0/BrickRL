@@ -1,5 +1,8 @@
+import logging
 import threading
-from typing import Optional, Type
+import time
+from typing import Optional, Type, Dict, Any
+import queue
 
 import torch.multiprocessing as mp
 
@@ -26,16 +29,60 @@ class Worker:
             self,
             worker_name: str,
             shutdown_event: Type[mp.Event],
+            report_queue: Optional[mp.Queue] = None,
+            logger: Optional[logging.Logger] = None,
     ):
         self.worker_id = self.WorkerIdCounter.get_next_id(worker_name)
         self.shutdown_event = shutdown_event
+        self.report_queue = report_queue
 
-        self._logger = brl_logger
+        self._logger = logger or brl_logger
         self._worker_name = f'{worker_name}-{self.worker_id}'
         self._process: Optional[mp.Process] = None
         # Ready barrier: set in subprocess after _on_start() completes.
         # NOTE: This Event is created in the parent process and shared with the subprocess.
         self._ready_event = mp.Event()
+
+    def report(
+            self,
+            key: str,
+            value: float | int,
+            step: Optional[int] = None,
+            agg: str = "mean",
+            **kwargs
+    ):
+        """
+        Send statistical data to StatsWorker.
+
+        Args:
+            key: Metric name (e.g., 'loss', 'episodic_return').
+            value: Metric value.
+            step: (Optional) Global step associated with this metric.
+            agg: Aggregation method ('mean', 'sum', 'max', 'last'). Default is 'mean'.
+            **kwargs: Extra fields (e.g., 'type').
+        """
+        if self.report_queue is None:
+            return
+
+        data = {
+            'key': key,
+            'value': value,
+            'step': step,
+            'agg': agg,
+        }
+        data.update(kwargs)
+
+        payload = {
+            'source': self._worker_name,
+            'timestamp': time.time(),
+            'data': data
+        }
+
+        try:
+            # Use put_nowait to avoid blocking the worker process
+            self.report_queue.put_nowait(payload)
+        except queue.Full:
+            pass  # Drop log if queue is full
 
     def start(self):
         """Start worker process."""
@@ -151,4 +198,4 @@ class WorkerPool:
         per_worker = None
         if timeout is not None:
             per_worker = timeout / max(1, len(self._workers))
-        return all(w.wait_ready(timeout=per_worker) for w in self._workers)
+        return all(w.wait_ready(timeout=timeout) for w in self._workers)
