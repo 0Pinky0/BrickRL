@@ -2,7 +2,7 @@ import torch
 from tensordict import TensorDict
 
 from ..objective_base import LossModule
-from ..utils import lambda_returns, q_at_actions, masked_reduce
+from ..utils import lambda_returns, q_at_actions, masked_reduce, value_transform, value_inv_transform
 from ...agent.dqn_agent import DQNAgent
 
 
@@ -15,13 +15,14 @@ class DQNLoss(LossModule):
             gamma: float = 0.99,
             lambda_: float = 0.8,
             use_target_network: bool = False,
-            q_value_transform: bool = False,
+            q_value_transform: bool = True,
             target_epsilon: float = 0.01,
     ):
         super().__init__(agent)
         self.gamma = gamma
         self.lambda_ = lambda_
         self.target_epsilon = target_epsilon
+        self.q_value_transform = q_value_transform
 
     def get_q_values(self, batch: TensorDict) -> tuple[torch.Tensor, torch.Tensor]:
         # Evaluate q values
@@ -45,6 +46,8 @@ class DQNLoss(LossModule):
         valids = batch.get('valid')
 
         with torch.no_grad():
+            if self.q_value_transform:
+                target_q = value_inv_transform(next_q_values)
             target_q = lambda_returns(
                 rewards,
                 next_q_values,
@@ -54,12 +57,18 @@ class DQNLoss(LossModule):
                 gamma=self.gamma,
                 lambda_=self.lambda_,
             ).detach()
+            if self.q_value_transform:
+                target_q = value_transform(target_q)
 
-        td_error = target_q - cur_q_values
-        q_loss = masked_reduce(torch.square(td_error), valids, )
+        td_error = cur_q_values - target_q
+        q_loss = masked_reduce(torch.square(td_error), valids)
         with torch.no_grad():
+            if self.q_value_transform:
+                cur_q_values = value_inv_transform(cur_q_values)
             mean_q = masked_reduce(cur_q_values, valids)
+            td_error_abs = masked_reduce(torch.abs(td_error), valids)
         return {
             'loss': q_loss,
             'mean_q': mean_q,
+            'td_error': td_error_abs,
         }

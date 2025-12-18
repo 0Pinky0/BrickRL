@@ -4,6 +4,7 @@ import time
 from typing import Optional, Type, Dict, Any
 import queue
 
+import torch
 import torch.multiprocessing as mp
 
 from ...utils import logger as brl_logger
@@ -30,52 +31,67 @@ class Worker:
             worker_name: str,
             shutdown_event: Type[mp.Event],
             report_queue: Optional[mp.Queue] = None,
-            logger: Optional[logging.Logger] = None,
     ):
+        torch.multiprocessing.set_sharing_strategy('file_system')
         self.worker_id = self.WorkerIdCounter.get_next_id(worker_name)
         self.shutdown_event = shutdown_event
         self.report_queue = report_queue
 
-        self._logger = logger or brl_logger
+        self.logger = brl_logger
         self._worker_name = f'{worker_name}-{self.worker_id}'
         self._process: Optional[mp.Process] = None
         # Ready barrier: set in subprocess after _on_start() completes.
         # NOTE: This Event is created in the parent process and shared with the subprocess.
         self._ready_event = mp.Event()
 
+    def advance_step(
+            self,
+            step_count: int,
+            step_type: str,
+    ):
+        data = (
+            step_count,
+            step_type,
+        )
+        payload = {
+            'method': 'step',
+            'data': data,
+        }
+        try:
+            self.report_queue.put_nowait(payload)
+        except queue.Full:
+            pass
+
     def report(
             self,
+            tag: str,
             key: str,
             value: float | int,
-            step: Optional[int] = None,
-            agg: str = "mean",
-            **kwargs
+            step_type: str,
+            agg_method: str = 'none',
     ):
         """
         Send statistical data to StatsWorker.
 
         Args:
+            tag: Metric tag.
             key: Metric name (e.g., 'loss', 'episodic_return').
             value: Metric value.
-            step: (Optional) Global step associated with this metric.
-            agg: Aggregation method ('mean', 'sum', 'max', 'last'). Default is 'mean'.
-            **kwargs: Extra fields (e.g., 'type').
+            agg_method: Aggregation method ('none', 'sum', 'mean', 'mean_time'). Default is 'none'.
+            step_type: ('none', 'train_step', 'collected_step', 'episode_num')
         """
         if self.report_queue is None:
             return
 
-        data = {
-            'key': key,
-            'value': value,
-            'step': step,
-            'agg': agg,
-        }
-        data.update(kwargs)
-
+        data = (
+            f'{tag}/{key}',
+            value,
+            agg_method,
+            step_type,
+        )
         payload = {
-            'source': self._worker_name,
-            'timestamp': time.time(),
-            'data': data
+            'method': 'report',
+            'data': data,
         }
 
         try:
@@ -131,9 +147,9 @@ class Worker:
         try:
             self._on_start()
             self._ready_event.set()
-            self._logger.info(f"[{self._worker_name}] Started")
+            self.logger.info(f'[{self._worker_name}] Started')
         except BaseException as e:
-            self._logger.info(f"[{self._worker_name}] Failed to start: {type(e).__name__}: {e}")
+            self.logger.info(f'[{self._worker_name}] Failed to start: {type(e).__name__}: {e}')
             return
 
         try:
@@ -142,12 +158,12 @@ class Worker:
 
         except BaseException as e:
             # Don't dump a full traceback for clean shutdown paths; just log.
-            self._logger.info(f"[{self._worker_name}] Stopped due to: {type(e).__name__}: {e}")
+            self.logger.info(f'[{self._worker_name}] Stopped due to: {type(e).__name__}: {e}')
             import traceback
             traceback.print_exc()
 
         finally:
-            self._logger.info(f"[{self._worker_name}] Shutting down")
+            self.logger.info(f'[{self._worker_name}] Shutting down')
             self._on_shutdown()
 
 

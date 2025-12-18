@@ -1,6 +1,3 @@
-# 针对向量输入的编码器, 主要借鉴了Simba
-# https://openreview.net/forum?id=jXLiDKsuDo
-# https://github.com/SonyResearch/simba
 import math
 import torch
 from torch import nn

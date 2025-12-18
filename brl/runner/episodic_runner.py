@@ -38,7 +38,7 @@ import torch.multiprocessing as mp
 from gymnasium import Env
 
 from .components import EpisodicReplayBuffer, SharedModelWeights
-from .workers import InferenceWorkerPool, RolloutWorkerPool, LearnerWorker, StatsWorker
+from .workers import InferenceWorkerPool, RolloutWorkerPool, LearnerWorker, RecordWorker
 from ..agent.agent_base import AgentBase
 from ..learner.objective_base import LossModule
 from ..utils import logger as brl_logger
@@ -57,13 +57,13 @@ class EpisodicRunner:
             env_creator: Callable[[], Env],
             agent: AgentBase,
             loss_module: LossModule,
-            device: torch.device,
             max_episode_steps: int,
             num_envs: int,
             num_actors: int,
             infer_batch_size: int,
             train_batch_size: int,
             buffer_size: Optional[int] = None,
+            log_dir: str = None,
     ):
         """
         Initialize the episodic collector.
@@ -74,7 +74,6 @@ class EpisodicRunner:
         self.env_creator = env_creator
         self.agent = agent
         self.loss_module = loss_module
-        self.device = device
 
         self.max_episode_steps = max_episode_steps
         self.num_envs = num_envs
@@ -83,6 +82,7 @@ class EpisodicRunner:
         self.train_batch_size = train_batch_size
         self.buffer_size = buffer_size or 2 * self.num_envs
         self._logger = brl_logger
+        self._log_dir = log_dir or '.'
 
         # Set multiprocessing start method
         mp.set_start_method('spawn', force=True)
@@ -94,7 +94,7 @@ class EpisodicRunner:
         self._inference_pool: Optional[InferenceWorkerPool] = None
         self._rollout_pool: Optional[RolloutWorkerPool] = None
         self._learner: Optional[LearnerWorker] = None
-        self._stats_worker: Optional[StatsWorker] = None
+        self._stats_worker: Optional[RecordWorker] = None
         self._shutdown_event: Optional[mp.Event] = None
         self._report_queue: Optional[mp.Queue] = None
 
@@ -164,7 +164,7 @@ class EpisodicRunner:
             self.env_creator,
             self.buffer_size,
             self.max_episode_steps,
-            device=self.device,
+            device=torch.device('cpu'),
         )
         # Rollout Worker
         self._rollout_pool = RolloutWorkerPool(
@@ -186,11 +186,11 @@ class EpisodicRunner:
             self._weight_server,
             self._replay_buffer,
             self.loss_module,
-            16,
+            self.train_batch_size,
             self._shutdown_event,
             report_queue=self._report_queue,
         )
-        self._stats_worker = StatsWorker(
+        self._stats_worker = RecordWorker(
             report_queue=self._report_queue,
             shutdown_event=self._shutdown_event,
             log_dir=f'./runs/brickrl_exp_{int(time.time())}',

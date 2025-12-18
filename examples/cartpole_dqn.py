@@ -1,8 +1,8 @@
 import logging
+from pathlib import Path
 
 import gymnasium as gym
 import torch
-from torch import multiprocessing as mp
 
 from brl.agent.dqn_agent import DQNAgent, DQNModel
 from brl.learner.objective.dqn_loss import DQNLoss
@@ -21,7 +21,7 @@ class DummyLossModule:
         return {'loss': torch.tensor(0.0, requires_grad=True)}
 
 if __name__ == '__main__':
-    mp.set_start_method('spawn', force=False)
+    cur_dir = str(Path(__file__).parent)
 
     # Agent
     dqn_agent = DQNAgent(
@@ -31,13 +31,13 @@ if __name__ == '__main__':
     runner = EpisodicRunner(
         env_creator,
         dqn_agent,
-        DQNLoss(dqn_agent, gamma=0.9, lambda_=0.4),
-        device=device,
+        DQNLoss(dqn_agent, gamma=0.99, lambda_=0.4),
         max_episode_steps=200,
         num_envs=16,
         num_actors=1,
-        infer_batch_size=4,
-        train_batch_size=16,
-        buffer_size=32,
+        infer_batch_size=16,
+        train_batch_size=128,
+        buffer_size=256,
+        log_dir=cur_dir,
     )
     runner.run()

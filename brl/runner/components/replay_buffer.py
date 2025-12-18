@@ -58,9 +58,7 @@ class EpisodicReplayBuffer:
         # Build buffer structure
         self._buffer = self._create_buffer(dummy_obs, dummy_action)
         # Metadata tensors for coordination
-        self._step_ptrs = torch.zeros(
-            self.num_trajectories, dtype=torch.long
-        )
+        self._step_ptrs = torch.zeros(self.num_trajectories, dtype=torch.long)
         self._free_trajectories_queue = mp.Queue()
         self._ready_trajectories_queue = mp.Queue()
         self._action_request_queue = mp.Queue()
@@ -69,7 +67,9 @@ class EpisodicReplayBuffer:
         # Move to shared memory
         for traj_id in range(self.num_trajectories):
             self._free_trajectories_queue.put(traj_id)
-        self._buffer.share_memory_()
+        if not self._buffer.is_cuda:
+            self._buffer.pin_memory()
+            self._buffer.share_memory_()
         self._step_ptrs.share_memory_()
 
     def _create_buffer(
@@ -156,6 +156,7 @@ class EpisodicReplayBuffer:
             reward: float = 0.0,
             terminated: bool = False,
             truncated: bool = False,
+            valid: bool = True,
     ):
         """
         Write a single step to the buffer.
@@ -179,7 +180,7 @@ class EpisodicReplayBuffer:
         if isinstance(observation, np.ndarray):
             observation = torch.from_numpy(observation).to(self.device)
         self._buffer['observation'][traj_idx, step] = observation
-        self._buffer['valid'][traj_idx, step] = True
+        self._buffer['valid'][traj_idx, step] = valid
 
         # Write transition data (for non-initial steps)
         if step > 0:
@@ -192,7 +193,7 @@ class EpisodicReplayBuffer:
             self,
             traj_indices: torch.Tensor,
     ) -> TensorDict:
-        """Get current observations for multiple trajectories."""
+        """Get current observations from multiple trajectories."""
         steps = self._step_ptrs[traj_indices]
         # Gather info at current step for each trajectory
         batch = self._buffer[traj_indices, steps]
@@ -202,6 +203,6 @@ class EpisodicReplayBuffer:
             self,
             traj_indices: torch.Tensor,
     ) -> TensorDict:
-        """Get current observations for multiple trajectories."""
-        trajs = self._buffer[traj_indices]
-        return trajs
+        """Get multiple trajectories."""
+        trajectories = self._buffer[traj_indices]
+        return trajectories

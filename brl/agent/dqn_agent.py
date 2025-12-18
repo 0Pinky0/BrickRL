@@ -6,7 +6,8 @@ from torch import nn, Tensor
 from torch.distributions import Categorical
 
 from .agent_base import AgentBase
-from ..model.modules import SimbaEncoder, DuelingQHead
+from ..model.modules import SimbaEncoder
+from ..model.heads import QHead
 
 
 class DQNModel(nn.Module):
@@ -16,12 +17,13 @@ class DQNModel(nn.Module):
             action_dim: int,
             hidden_dim: int = 128,
             block_num: int = 2,
+            dueling: bool = False,
     ):
         super().__init__()
         self.encoder = SimbaEncoder(
             input_dim, hidden_dim, block_num, tail_layer_norm=True
         )
-        self.head = DuelingQHead(hidden_dim, action_dim)
+        self.head = QHead(hidden_dim, action_dim, dueling)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         logits = self.encoder(x)
@@ -64,7 +66,7 @@ class DQNAgent(AgentBase):
 
     def explore(self, batch: TensorDict, **kwargs):
         with torch.no_grad():
-            epsilons = 0.4
+            epsilons = 0.05
             q_values = self.get_q_values(batch)
             actions, action_probs = self.sample_action_from_q(q_values, epsilons)
         return {

@@ -1,7 +1,7 @@
-import logging
 from typing import Optional, Callable, Type
 
 import gymnasium as gym
+import torch
 import torch.multiprocessing as mp
 
 from .worker_base import Worker, WorkerPool
@@ -11,12 +11,14 @@ from ..components.replay_buffer import EpisodicReplayBuffer
 class RolloutWorker(Worker):
     def __init__(
             self,
-            env_creator: Callable[[...], gym.Env],
+            env_creator: Callable[[], gym.Env],
             replay_buffer: EpisodicReplayBuffer,
             shutdown_event: Type[mp.Event],
             report_queue: Optional[mp.Queue] = None,
             env_kwargs: Optional[dict] = None,
     ):
+        super().__init__('RolloutWorker', shutdown_event, report_queue)
+        torch.set_num_threads(1)
         self._env_kwargs = {}
         if isinstance(env_kwargs, dict):
             self._env_kwargs.update(env_kwargs)
@@ -26,7 +28,6 @@ class RolloutWorker(Worker):
         self._env: Optional[gym.Env] = None
         self._traj_id = 0
         self._max_step = self._replay_buffer.max_episode_steps
-        super().__init__('RolloutWorker', shutdown_event, report_queue)
 
     def _on_start(self):
         self._env = self._env_creator(**self._env_kwargs)
@@ -57,15 +58,27 @@ class RolloutWorker(Worker):
             done = terminated | truncated
         self._replay_buffer.yield_trajectory(self._traj_id)
         # self._logger.info(f'[{self._worker_name}] Episodic Return: {episodic_return}')
-        self.report(
-            key='episodic_return',
-            value=episodic_return,
-            agg='mean'
+        self.advance_step(
+            step_count=cur_step,
+            step_type='env_step',
+        )
+        self.advance_step(
+            step_count=1,
+            step_type='episode_num',
         )
         self.report(
-            key='env_steps',
+            tag='Rollout',
+            key='episode_length',
             value=cur_step,
-            agg='sum'
+            step_type='episode_num',
+            agg_method='mean',
+        )
+        self.report(
+            tag='Rollout',
+            key='episodic_return',
+            value=episodic_return,
+            step_type='episode_num',
+            agg_method='mean',
         )
 
 
@@ -75,11 +88,10 @@ class RolloutWorkerPool(WorkerPool):
     def __init__(
             self,
             num_workers: int,
-            env_creator: Callable[[...], gym.Env],
+            env_creator: Callable[[], gym.Env],
             replay_buffer: EpisodicReplayBuffer,
             report_queue: Optional[mp.Queue] = None,
             env_kwargs: Optional[dict] = None,
-            # logger: Optional[logging.Logger] = None,
     ):
         self._shutdown_event = mp.Event()
         super().__init__(
@@ -88,5 +100,4 @@ class RolloutWorkerPool(WorkerPool):
             replay_buffer=replay_buffer,
             report_queue=report_queue,
             env_kwargs=env_kwargs,
-            # logger=logger,
         )
