@@ -97,3 +97,10 @@ def masked_reduce(
         return torch.sum(x, dim=dim)
     else:
         return torch.mean(x, dim=dim)
+
+
+def masked_mean(x: torch.Tensor, mask: torch.Tensor, dim=None) -> torch.Tensor:
+    """Mean with boolean mask; returns 0 if mask has no True."""
+    x = x * mask
+    denom = mask.sum(dim=dim).clamp_min(1.0)
+    return x.sum(dim=dim) / denom

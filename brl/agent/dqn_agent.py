@@ -56,16 +56,16 @@ class DQNAgent(AgentBase):
         return actions, action_probs
 
     def exploit(self, batch: TensorDict, **kwargs):
-        with torch.no_grad():
+        with torch.inference_mode():
             # DQN inference
             q_values = self.get_q_values(batch)
-            actions = torch.argmax(q_values, dim=-1)
+            actions, action_probs = self.sample_action_from_q(q_values, 0.0)
         return {
             'action': actions,
         }
 
     def explore(self, batch: TensorDict, **kwargs):
-        with torch.no_grad():
+        with torch.inference_mode():
             epsilons = 0.05
             q_values = self.get_q_values(batch)
             actions, action_probs = self.sample_action_from_q(q_values, epsilons)

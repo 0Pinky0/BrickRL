@@ -47,7 +47,7 @@ class DQNLoss(LossModule):
 
         with torch.no_grad():
             if self.q_value_transform:
-                target_q = value_inv_transform(next_q_values)
+                next_q_values = value_inv_transform(next_q_values)
             target_q = lambda_returns(
                 rewards,
                 next_q_values,
@@ -67,8 +67,10 @@ class DQNLoss(LossModule):
                 cur_q_values = value_inv_transform(cur_q_values)
             mean_q = masked_reduce(cur_q_values, valids)
             td_error_abs = masked_reduce(torch.abs(td_error), valids)
+            valid_ratio = valids.float().mean()
         return {
             'loss': q_loss,
             'mean_q': mean_q,
             'td_error': td_error_abs,
+            'valid_ratio': valid_ratio,
         }

@@ -84,6 +84,7 @@ class EpisodicReplayBuffer:
         base_entry = TensorDict({
             'observation': dummy_obs,
             'action': dummy_action,
+            'action_probs': torch.zeros((), dtype=torch.float32),
             'reward': torch.zeros((), dtype=torch.float32),
             'terminated': torch.zeros((), dtype=torch.bool),
             'truncated': torch.zeros((), dtype=torch.bool),
@@ -144,7 +145,15 @@ class EpisodicReplayBuffer:
     ):
         """Write an action to the underlying buffer."""
         step = self._step_ptrs[traj_indices]
-        self._buffer[traj_indices, step].update_(actions)
+
+        # Use __setitem__ directly to update the buffer in-place.
+        # self._buffer[indices] returns a copy (due to advanced indexing),
+        # so .update_() would only modify that copy.
+        # Select only keys present in buffer to avoid mismatch errors
+        keys = [k for k in actions.keys() if k in self._buffer.keys()]
+        if keys:
+            self._buffer[traj_indices, step] = actions.select(*keys)
+        buf = self._buffer[traj_indices, step]
         # Events are set by the caller (InferenceWorker) now to handle partial batches logic
         # for traj_idx in traj_indices:
         #     self._action_ready_events[traj_idx].set()
