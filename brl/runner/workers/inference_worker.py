@@ -46,6 +46,8 @@ class InferenceWorker(Worker):
 
     def _on_start(self):
         # Initialize model
+        for p in self.agent.model.parameters():
+            p.requires_grad = False  # we don't train anything here
         self.agent.model.eval()
 
         # Initial weight sync

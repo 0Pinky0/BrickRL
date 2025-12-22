@@ -153,7 +153,6 @@ class EpisodicReplayBuffer:
         keys = [k for k in actions.keys() if k in self._buffer.keys()]
         if keys:
             self._buffer[traj_indices, step] = actions.select(*keys)
-        buf = self._buffer[traj_indices, step]
         # Events are set by the caller (InferenceWorker) now to handle partial batches logic
         # for traj_idx in traj_indices:
         #     self._action_ready_events[traj_idx].set()

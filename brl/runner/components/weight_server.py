@@ -25,7 +25,7 @@ class SharedModelWeights:
 
         # Create shared memory copies of model parameters
         for name, param in model.state_dict().items():
-            shared_tensor = param.clone().share_memory_()
+            shared_tensor = param.clone().cpu().share_memory_()
             self._state_dict[name] = shared_tensor
 
     @property

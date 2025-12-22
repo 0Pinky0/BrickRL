@@ -17,7 +17,7 @@ class DQNModel(nn.Module):
             action_dim: int,
             hidden_dim: int = 128,
             block_num: int = 2,
-            dueling: bool = False,
+            dueling: bool = True,
     ):
         super().__init__()
         self.encoder = SimbaEncoder(
@@ -46,6 +46,7 @@ class DQNAgent(AgentBase):
 
     @staticmethod
     def sample_action_from_q(q_values: torch.Tensor, epsilons: torch.Tensor | float) -> tuple[Tensor, Tensor]:
+        """Epsilon Greedy"""
         num_actions = q_values.shape[-1]
         greedy_actions = torch.argmax(q_values, dim=-1, keepdim=True)
         # Produce random actions
@@ -54,6 +55,14 @@ class DQNAgent(AgentBase):
         action_dist = Categorical(probs=action_probs)
         actions = action_dist.sample()
         return actions, action_probs
+
+    # @staticmethod
+    # def sample_action_from_q(q_values: torch.Tensor, epsilons: torch.Tensor | float) -> tuple[Tensor, Tensor]:
+    #     """Soft Q"""
+    #     action_dist = Categorical(logits=q_values)
+    #     action_probs = action_dist.probs
+    #     actions = action_dist.sample()
+    #     return actions, action_probs
 
     def exploit(self, batch: TensorDict, **kwargs):
         with torch.inference_mode():

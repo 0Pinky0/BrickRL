@@ -70,14 +70,14 @@ class RolloutWorker(Worker):
             tag='Rollout',
             key='episode_length',
             value=cur_step,
-            step_type='episode_num',
+            step_type='env_step',
             agg_method='mean',
         )
         self.report(
             tag='Rollout',
             key='episodic_return',
             value=episodic_return,
-            step_type='episode_num',
+            step_type='env_step',
             agg_method='mean',
         )
 
