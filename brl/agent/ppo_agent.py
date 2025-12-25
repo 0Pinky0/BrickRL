@@ -1,15 +1,12 @@
-from typing import Any
-
 import torch
-from torch import nn
 from torch.distributions import Categorical
 from tensordict import TensorDict
 
-from .agent_base import AgentBase
-from ..model.ppo_model import PPOModel
+from .agent_base import BRLAgent
+from brl.agent.model.ppo_model import PPOModel
 
 
-class PPOAgent(AgentBase):
+class PPOAgent(BRLAgent):
     """
     PPO Agent for discrete action spaces.
     Expects batch['observation'] (Tensor).

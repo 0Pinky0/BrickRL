@@ -1,13 +1,11 @@
-from typing import Any
-
 import torch
 from tensordict import TensorDict
 from torch import nn, Tensor
 from torch.distributions import Categorical
 
-from .agent_base import AgentBase
-from ..model.modules import SimbaEncoder
-from ..model.heads import QHead
+from .agent_base import BRLAgent
+from .model.templates import SimbaEncoder
+from .model.heads import QHead
 
 
 class DQNModel(nn.Module):
@@ -31,7 +29,7 @@ class DQNModel(nn.Module):
         return q_values
 
 
-class DQNAgent(AgentBase):
+class DQNAgent(BRLAgent):
     def __init__(
             self,
             model: nn.Module,
@@ -56,28 +54,17 @@ class DQNAgent(AgentBase):
         actions = action_dist.sample()
         return actions, action_probs
 
-    # @staticmethod
-    # def sample_action_from_q(q_values: torch.Tensor, epsilons: torch.Tensor | float) -> tuple[Tensor, Tensor]:
-    #     """Soft Q"""
-    #     action_dist = Categorical(logits=q_values)
-    #     action_probs = action_dist.probs
-    #     actions = action_dist.sample()
-    #     return actions, action_probs
-
     def exploit(self, batch: TensorDict, **kwargs):
-        with torch.inference_mode():
-            # DQN inference
-            q_values = self.get_q_values(batch)
-            actions, action_probs = self.sample_action_from_q(q_values, 0.0)
+        q_values = self.get_q_values(batch)
+        greedy_actions = torch.argmax(q_values, dim=-1, keepdim=True)
         return {
-            'action': actions,
+            'action': greedy_actions,
         }
 
     def explore(self, batch: TensorDict, **kwargs):
-        with torch.inference_mode():
-            epsilons = 0.05
-            q_values = self.get_q_values(batch)
-            actions, action_probs = self.sample_action_from_q(q_values, epsilons)
+        epsilons = 0.05
+        q_values = self.get_q_values(batch)
+        actions, action_probs = self.sample_action_from_q(q_values, epsilons)
         return {
             'action': actions,
         }

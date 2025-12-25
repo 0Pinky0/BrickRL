@@ -12,7 +12,7 @@ from typing import Optional, Type
 
 from .worker_base import Worker, WorkerPool
 from ..components import EpisodicReplayBuffer, SharedModelWeights
-from ...agent import AgentBase
+from ...agent import BRLAgent
 
 
 class InferenceWorker(Worker):
@@ -26,7 +26,7 @@ class InferenceWorker(Worker):
 
     def __init__(
             self,
-            agent: AgentBase,
+            agent: BRLAgent,
             shared_weights: SharedModelWeights,
             replay_buffer: EpisodicReplayBuffer,
             inference_batch_size: int,
@@ -95,7 +95,7 @@ class InferenceWorkerPool(WorkerPool):
     def __init__(
             self,
             num_workers: int,
-            agent: AgentBase,
+            agent: BRLAgent,
             shared_weights: SharedModelWeights,
             replay_buffer: EpisodicReplayBuffer,
             inference_batch_size: int,

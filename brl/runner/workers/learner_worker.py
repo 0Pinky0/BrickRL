@@ -1,25 +1,24 @@
 from typing import Type, Optional
 
 import torch
+from tensordict import TensorDict
 from torch import multiprocessing as mp
 
 from .worker_base import Worker
 from ..components import EpisodicReplayBuffer, SharedModelWeights
-from ...agent import AgentBase
-from ...learner.objective_base import LossModule
+from ...agent import BRLAgent
 
 
 class LearnerWorker(Worker):
     def __init__(
             self,
-            agent: AgentBase,
+            agent: BRLAgent,
             shared_weights: SharedModelWeights,
             replay_buffer: EpisodicReplayBuffer,
-            loss_module: LossModule,
             train_batch_size: int,
+            learning_rate: float,
             shutdown_event: Type[mp.Event],
             report_queue: Optional[mp.Queue] = None,
-            learning_rate: float = 3e-4,
     ):
         super().__init__(f'LearnerWorker', shutdown_event, report_queue)
         self._agent = agent
@@ -27,11 +26,13 @@ class LearnerWorker(Worker):
         self._shared_weights = shared_weights
         self._replay_buffer = replay_buffer
         self._train_batch_size = train_batch_size
-        self._loss_module = loss_module
+        self._loss_module = self._agent.loss_module
+        self.local_buffer = TensorDict.z
+        # if hasattr(torch, 'compile'):
+        #     self._loss_module = torch.compile(self._loss_module)
+        #     self.logger.info('Loss module compiled!')
 
         self._optimizer = torch.optim.Adam(self._agent.model.parameters(), lr=learning_rate)
-
-        self._train_step = 0
 
     def _on_start(self):
         self._upload_weights()
@@ -39,13 +40,28 @@ class LearnerWorker(Worker):
     def _on_shutdown(self):
         pass
 
+    @torch.enable_grad()
     def _learn_step(self, batch):
-        self._optimizer.zero_grad()
-        outputs = self._loss_module(batch)
-        loss = outputs['loss']
+        loss, metrics = self._loss_module(batch)
         loss.backward()
         self._optimizer.step()
-        return outputs
+        self._optimizer.zero_grad()
+        return loss, metrics
+
+    @torch.inference_mode()
+    def _report_metrics(self, metrics: dict[str, torch.Tensor]):
+        self.advance_step(
+            step_count=1,
+            step_type='train_step',
+        )
+        for key, tensor in metrics.items():
+            self.report(
+                tag='Learner',
+                key=key,
+                value=tensor.mean().item(),
+                step_type='train_step',
+                agg_method='none',
+            )
 
     def _on_work(self):
         # Request available trajectory
@@ -56,24 +72,11 @@ class LearnerWorker(Worker):
 
         traj_indices = torch.tensor(processed_traj, dtype=torch.long)
         train_batch = self._replay_buffer.get_trajectories(traj_indices).to(self.device, non_blocking=True)
-        outputs = self._learn_step(train_batch)
+        loss, metrics = self._learn_step(train_batch)
         self._upload_weights()
 
         self._replay_buffer.release_trajectories(traj_indices)
-        self._train_step += 1
-        self.advance_step(
-            step_count=1,
-            step_type='train_step',
-        )
-        with torch.no_grad():
-            for key, tensor in outputs.items():
-                self.report(
-                    tag='Learner',
-                    key=key,
-                    value=tensor.mean().item(),
-                    step_type='train_step',
-                    agg_method='none',
-                )
+        self._report_metrics(metrics)
 
     def _upload_weights(self):
         self._shared_weights.update_weights(self._agent.model)

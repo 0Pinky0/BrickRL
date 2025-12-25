@@ -6,22 +6,13 @@ from tensordict import TensorDict
 from torch import nn
 
 
-class AgentBase(ABC):
+class BRLAgent(ABC):
     """
     Base class for all agents.
 
     An agent handles several torch modules, compatible with InferenceWorkers
     An agent may be stateful (for example, rnn states)
     """
-
-    def __init__(
-            self,
-            model: nn.Module,
-            device: torch.device,
-    ):
-        # TODO: add support for multiple models
-        self.model = model.to(device)
-        self.device = device
 
     # 用于将返回的 dict 自动封装为 TensorDict，减少上层用户心智负担
     _AUTO_WRAP_METHODS = ('explore', 'exploit')
@@ -35,6 +26,7 @@ class AgentBase(ABC):
             if fn is None or getattr(fn, '_auto_td_wrapped', False):
                 continue
             wrapped = cls._to_tensordict(fn)
+            wrapped = torch.inference_mode()(wrapped)
             wrapped._auto_td_wrapped = True  # 标记避免重复包装
             setattr(cls, name, wrapped)
 
@@ -46,6 +38,15 @@ class AgentBase(ABC):
             return TensorDict(out, batch.batch_size, device='cpu')
 
         return wrapper
+
+    def __init__(
+            self,
+            model: nn.Module,
+            device: torch.device,
+    ):
+        # TODO: add support for multiple models
+        self.model = model.to(device)
+        self.device = device
 
     @abstractmethod
     def exploit(self, batch: TensorDict, **kwargs) -> dict[str, torch.Tensor]:

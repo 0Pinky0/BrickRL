@@ -5,7 +5,7 @@ import gymnasium as gym
 import torch
 
 from brl.agent.dqn_agent import DQNAgent, DQNModel
-from brl.learner.objective.dqn_loss import DQNLoss
+from brl.agent.learner.objective.dqn_loss import DQNLoss
 from brl.runner import EpisodicRunner
 
 logging.basicConfig(level=logging.INFO)
@@ -27,7 +27,8 @@ if __name__ == '__main__':
     runner = EpisodicRunner(
         env_creator,
         dqn_agent,
-        DQNLoss(dqn_agent, gamma=0.99, lambda_=0.8),
+        experiment_name='cartpole_dqn',
+        # DQNLoss(dqn_agent, gamma=0.99, lambda_=0.8),
         max_episode_steps=200,
         num_envs=16,
         num_actors=1,

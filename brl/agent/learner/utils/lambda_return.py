@@ -1,6 +1,7 @@
 import torch
 
 
+@torch.jit.script
 def lambda_returns(
         rewards: torch.Tensor,
         next_values: torch.Tensor,
@@ -41,11 +42,9 @@ def lambda_returns(
 
     returns = torch.empty_like(rewards)
     next_return = next_values[-1]
-
-    for t in reversed(range(rewards.shape[0])):
-        # 有效性检查：如果当前步 done，则不接受未来的 V 和 acc
-        # non_terminal = 1 - done[t]
-        # G_t = r + gamma * non_terminal * ( bootstrap_coef * V + continue_coef * acc )
+    # for t in reversed(range(rewards.shape[0]))
+    # ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ better readability, but `reversed` isn't supported by torch script
+    for t in range(rewards.shape[0] - 1, -1, -1):
         current_return = rewards[t] + gamma * (1.0 - terminations[t]) * (
                 bootstrap_coef[t] * next_values[t] + continue_coef[t] * next_return
         )

@@ -3,7 +3,7 @@ from tensordict import TensorDict
 
 from ..objective_base import LossModule
 from ..utils import lambda_returns, q_at_actions, masked_reduce, value_transform, value_inv_transform
-from ...agent.dqn_agent import DQNAgent
+from brl.agent.dqn_agent import DQNAgent
 
 
 class DQNLoss(LossModule):

@@ -94,7 +94,7 @@ class RecordWorker(Worker):
         sps = (env_step - self.last_step) / dt if dt > 0 else 0
         self.writer.add_scalar('System/FPS', sps, self.log_step)
 
-        self.logger.info(f'FPS: {sps:.2f}, Trained Step: {train_step}, Total Samples: {env_step}')
+        self.logger.info(f'FPS: {sps:.2f}, Trained Step: {train_step}, Env step: {env_step}')
         self.last_step = env_step  # Reset count
 
         # 2. Write aggregated metrics

@@ -1,6 +1,7 @@
 from typing import Optional, Callable, Type
 
 import gymnasium as gym
+import psutil
 import torch
 import torch.multiprocessing as mp
 
@@ -19,6 +20,28 @@ class RolloutWorker(Worker):
     ):
         super().__init__('RolloutWorker', shutdown_event, report_queue)
         torch.set_num_threads(1)
+
+        # === 新增：CPU 核心绑定逻辑 ===
+        try:
+            # 获取当前进程对象
+            p = psutil.Process()
+            
+            # 获取系统逻辑核心数
+            num_cpus = psutil.cpu_count(logical=True)
+            
+            # 简单的绑定策略：根据 worker_id 取模
+            # 注意：通常建议预留 Core 0 给操作系统或主进程，所以这里 +1 或做偏移
+            # 假设 worker_id 从 1 开始
+            cpu_to_bind = self.worker_id % num_cpus
+            
+            # 设置亲和性 (Linux/Windows 均支持)
+            if hasattr(p, "cpu_affinity"):
+                p.cpu_affinity([cpu_to_bind])
+                self.logger.info(f'[{self._worker_name}] Bound to CPU Core: {cpu_to_bind}')
+        except Exception as e:
+            self.logger.warning(f'[{self._worker_name}] Failed to set CPU affinity: {e}')
+        # ============================
+
         self._env_kwargs = {}
         if isinstance(env_kwargs, dict):
             self._env_kwargs.update(env_kwargs)
@@ -30,7 +53,7 @@ class RolloutWorker(Worker):
         self._max_step = self._replay_buffer.max_episode_steps
 
     def _on_start(self):
-        self._env = self._env_creator(**self._env_kwargs)
+        self._env = self._env_creator()
 
     def _on_shutdown(self):
         self._env.close()

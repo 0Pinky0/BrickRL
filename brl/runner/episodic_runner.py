@@ -39,8 +39,7 @@ from gymnasium import Env
 
 from .components import EpisodicReplayBuffer, SharedModelWeights
 from .workers import InferenceWorkerPool, RolloutWorkerPool, LearnerWorker, RecordWorker
-from ..agent.agent_base import AgentBase
-from ..learner.objective_base import LossModule
+from ..agent.agent_base import BRLAgent
 from ..utils import logger as brl_logger
 
 
@@ -55,13 +54,13 @@ class EpisodicRunner:
     def __init__(
             self,
             env_creator: Callable[[], Env],
-            agent: AgentBase,
-            loss_module: LossModule,
+            agent: BRLAgent,
             max_episode_steps: int,
             num_envs: int,
             num_actors: int,
             infer_batch_size: int,
             train_batch_size: int,
+            experiment_name: str = None,
             buffer_size: Optional[int] = None,
             log_dir: str = None,
     ):
@@ -73,7 +72,6 @@ class EpisodicRunner:
         """
         self.env_creator = env_creator
         self.agent = agent
-        self.loss_module = loss_module
 
         self.max_episode_steps = max_episode_steps
         self.num_envs = num_envs
@@ -185,7 +183,6 @@ class EpisodicRunner:
             self.agent,
             self._weight_server,
             self._replay_buffer,
-            self.loss_module,
             self.train_batch_size,
             self._shutdown_event,
             report_queue=self._report_queue,
@@ -193,7 +190,7 @@ class EpisodicRunner:
         self._stats_worker = RecordWorker(
             report_queue=self._report_queue,
             shutdown_event=self._shutdown_event,
-            log_dir=f'./runs/brickrl_exp_{int(time.time())}',
+            log_dir=f'{self._log_dir}/runs/brickrl_exp_{int(time.time())}',
         )
 
         self._rollout_pool.start()

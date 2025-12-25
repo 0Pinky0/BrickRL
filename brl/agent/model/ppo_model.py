@@ -1,7 +1,7 @@
 import torch
 from torch import nn
 
-from .modules import SimbaEncoder, MLPBlock
+from .templates import SimbaEncoder, MLPBlock
 from .heads import DiscretePolicyHead
 
 

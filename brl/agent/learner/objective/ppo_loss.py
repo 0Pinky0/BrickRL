@@ -3,7 +3,7 @@ from tensordict import TensorDict
 from torch.distributions import Categorical
 
 from ..objective_base import LossModule
-from ...agent.ppo_agent import PPOAgent
+from brl.agent.ppo_agent import PPOAgent
 from ..utils.tensor_utils import masked_mean, masked_reduce
 
 
