@@ -5,7 +5,7 @@ import torch
 from torch import multiprocessing as mp
 
 from brl.agent.dqn_agent import DQNAgent, DQNModel
-from brl.runner.components import EpisodicReplayBuffer, SharedModelWeights
+from brl.runner.components import SharedIPCBuffer, SharedModelWeights
 from brl.runner.workers import RolloutWorkerPool, InferenceWorkerPool, LearnerWorker
 
 logging.basicConfig(level=logging.INFO)
@@ -26,7 +26,7 @@ if __name__ == '__main__':
     )
     # Replay
     weight_server = SharedModelWeights(dqn_agent.model)
-    replay_buffer = EpisodicReplayBuffer(
+    replay_buffer = SharedIPCBuffer(
         env_creator,
         32,
         200,

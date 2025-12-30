@@ -1,101 +1,62 @@
 """
-Shared Memory Replay Buffer for Episodic Collection
+Shared Memory Replay Buffer for Sample Collection
 
 This module provides a shared-memory replay buffer using PyTorch TensorDict
 for efficient multi-process communication in RL training.
 """
 
-from typing import Any, Callable, Optional
+from typing import Any
 
 import numpy as np
 import torch
 import torch.multiprocessing as mp
-from gymnasium import Env
 from tensordict import TensorDict
 
 
-class EpisodicReplayBuffer:
+class TrajectoryReplayBuffer:
     """
-    Memory-shared replay buffer using TensorDict.
+    Replay buffer that stores sample in form of trajectories.
+    Storage is based on Torch TensorDict.
 
-    The buffer stores episodic trajectories with a fixed maximum length.
-    Each trajectory has a 'valid' mask to indicate which frames are valid
-    (before environment termination/truncation).
+    BRL provide fix-length, sequential sample definitions,
+    which is helpful for calculations like lambda return or rnn burn-in.
+    It is possible to recover dqn-styled single transition storage by setting `trace_len = 1`
 
-    Buffer shape: [num_trajectories, max_episode_steps + 1, ...]
+    Buffer shape: [replay_size, sequence_length + 1, ...]
     The +1 accounts for storing the final observation.
-
-    Memory layout:
-        - observation: [T, N+1, ...] observations
-        - action: [T, N, ...] actions taken
-        - reward: [T, N] rewards received
-        - terminated: [T, N] termination flags
-        - truncated: [T, N] truncation flags
-        - valid: [T, N+1] validity mask (1 = valid, 0 = padding)
-        - step_ptr: [T] current step pointer for each trajectory
-        - episode_done: [T] whether episode collection is complete
-        - ready_for_learn: [T] whether trajectory is ready for learning
     """
 
     def __init__(
             self,
-            env_creator: Callable[[], Env],
-            num_trajectories: int,
-            max_episode_steps: int,
+            data_spec: dict[str, torch.Tensor | np.ndarray],
+            capacity: int,
+            sequence_length: int,
             device: torch.device,
     ):
-        self.num_trajectories = num_trajectories
-        self.max_episode_steps = max_episode_steps
+        """
+        :param data_spec: Dictionary with a single step data, indicating keys and data shapes to be stored.
+        :param capacity: Number of trajectories to store in buffer.
+        :param sequence_length: Length of a trajectory.
+        :param device: Torch device to use.
+        """
+        self.capacity = capacity
+        self.sequence_length = sequence_length
         self.device = device
-
-        # Create dummy env to get observation/action specs
-        dummy_env = env_creator()
-        dummy_obs = dummy_env.observation_space.sample()
-        dummy_action = dummy_env.action_space.sample()
-        dummy_env.close()
-        del dummy_env
-
-        # Build buffer structure
-        self._buffer = self._create_buffer(dummy_obs, dummy_action)
-        # Metadata tensors for coordination
-        self._step_ptrs = torch.zeros(self.num_trajectories, dtype=torch.long)
-        self._free_trajectories_queue = mp.Queue()
-        self._ready_trajectories_queue = mp.Queue()
-        self._action_request_queue = mp.Queue()
-        self._action_ready_events = [mp.Event() for _ in range(self.num_trajectories)]
-
-        # Move to shared memory
-        for traj_id in range(self.num_trajectories):
-            self._free_trajectories_queue.put(traj_id)
-        if not self._buffer.is_cuda:
-            self._buffer.pin_memory()
-            self._buffer.share_memory_()
-        self._step_ptrs.share_memory_()
+        self._buffer = self._create_buffer(data_spec)
 
     def _create_buffer(
             self,
-            dummy_obs: Any,
-            dummy_action: Any,
+            data_spec: dict[str, torch.Tensor | np.ndarray],
     ) -> TensorDict:
-        """Create the TensorDict buffer structure."""
-        T = self.num_trajectories
-        N = self.max_episode_steps
-        # Create base entry TensorDict
-        base_entry = TensorDict({
-            'observation': dummy_obs,
-            'action': dummy_action,
-            'action_probs': torch.zeros((), dtype=torch.float32),
-            'reward': torch.zeros((), dtype=torch.float32),
-            'terminated': torch.zeros((), dtype=torch.bool),
-            'truncated': torch.zeros((), dtype=torch.bool),
-            'valid': torch.zeros((), dtype=torch.bool),
-        })
-        # Expand to full buffer shape: [num_trajectories, max_steps + 1]
+        """
+        Create the TensorDict buffer structure.
+        Note that there will be an extra timestep, to store possibly needed state for value bootstrapping.
+        """
         buffer = (
-            base_entry
+            TensorDict(data_spec)
             .unsqueeze(0)
             .unsqueeze(0)
-            .expand(T, N + 1)
+            .expand(self.capacity, self.sequence_length + 1)
             .clone()
             .to(self.device)
         )
@@ -105,6 +66,45 @@ class EpisodicReplayBuffer:
     def buffer(self) -> TensorDict:
         """Access the underlying TensorDict buffer."""
         return self._buffer
+
+
+class SharedIPCBuffer(TrajectoryReplayBuffer):
+    """
+    Shared IPC replay buffer for efficient communication between workers.
+    Contains specific functions for BRL workflow.
+
+    The buffer stores episodic trajectories with a fixed maximum length.
+    Each trajectory has a 'valid' mask to indicate which frames are valid
+    (before environment termination/truncation).
+    """
+
+    def __init__(
+            self,
+            data_spec: dict[str, torch.Tensor | np.ndarray],
+            capacity: int,
+            sequence_length: int,
+            pin_memory: bool = True,
+    ):
+        super().__init__(
+            data_spec=data_spec,
+            capacity=capacity,
+            sequence_length=sequence_length,
+            device=torch.device('cpu'),
+        )
+        # Metadata tensors for coordination
+        self._step_ptrs = torch.zeros(self.capacity, dtype=torch.long)
+        self._free_trajectories_queue = mp.Queue()
+        self._ready_trajectories_queue = mp.Queue()
+        self._action_request_queue = mp.Queue()
+        self._action_ready_events = [mp.Event() for _ in range(self.capacity)]
+
+        # Move to shared memory
+        for traj_id in range(self.capacity):
+            self._free_trajectories_queue.put(traj_id)
+        if pin_memory:
+            self.buffer.pin_memory()
+        self.buffer.share_memory_()
+        self._step_ptrs.share_memory_()
 
     def request_trajectory(self):
         """Request and reset a trajectory from the underlying buffer."""
@@ -128,8 +128,14 @@ class EpisodicReplayBuffer:
         self._action_ready_events[traj_idx].clear()
         return action.cpu().tolist()
 
-    def fetch_action_request(self):
-        return self._action_request_queue.get()
+    def fetch_action_request(self, block: bool = True, timeout: float | None = None):
+        """Fetch one pending action request.
+
+        Args:
+            block: Whether to block waiting for a request.
+            timeout: Optional timeout (in seconds) when blocking is enabled.
+        """
+        return self._action_request_queue.get(block=block, timeout=timeout)
 
     def fetch_available_trajectory(self):
         return self._ready_trajectories_queue.get()
@@ -179,14 +185,14 @@ class EpisodicReplayBuffer:
         step = self._step_ptrs[traj_idx].item()
 
         # Sanity check for index
-        if step > self.max_episode_steps:
+        if step > self.sequence_length:
             # Should normally not happen if rollout worker checks terminated | truncated
             # But let's protect against writing out of bounds
             return
 
         # Write observation
         if isinstance(observation, np.ndarray):
-            observation = torch.from_numpy(observation).to(self.device)
+            observation = torch.from_numpy(observation)
         self._buffer['observation'][traj_idx, step] = observation
         self._buffer['valid'][traj_idx, step] = valid
 
@@ -214,3 +220,42 @@ class EpisodicReplayBuffer:
         """Get multiple trajectories."""
         trajectories = self._buffer[traj_indices]
         return trajectories
+
+
+class LearnerReplayBuffer(TrajectoryReplayBuffer):
+    """
+    Replay buffer for learners.
+    """
+
+    def __init__(
+            self,
+            data_spec: dict[str, torch.Tensor | np.ndarray],
+            capacity: int,
+            sequence_length: int,
+            device: torch.device,
+            memmap: bool = False,
+    ):
+        super().__init__(
+            data_spec=data_spec,
+            capacity=capacity,
+            sequence_length=sequence_length,
+            device=device,
+        )
+        self._cur_size = 0
+        self._cursor = torch.zeros((), dtype=torch.long)
+
+    def insert(self, trajectory: torch.Tensor):
+        if self._cur_size < self.capacity:
+            self._cur_size += 1
+        self.buffer[self._cursor] = trajectory.to(self.device, non_blocking=True)
+        self._cursor = (self._cursor + 1) % self.capacity
+
+    def sample(self, batch_size: int):
+        index = torch.randint(
+            0,
+            self._cur_size,
+            (batch_size,),
+            device=getattr(self, 'device', None),
+        )
+        train_batch = self.buffer[index]
+        return train_batch

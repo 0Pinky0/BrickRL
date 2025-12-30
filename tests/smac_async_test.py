@@ -20,7 +20,7 @@ from brl.runner import (
     AsyncSampler,
     SamplerConfig,
 )
-from envs.smacv2_gym_safe import SmacV2EnvSafe
+from examples.envs import SmacV2EnvSafe
 
 
 def make_smac_env_factory(env_id_offset: int = 0, stagger_delay: float = 0.5):

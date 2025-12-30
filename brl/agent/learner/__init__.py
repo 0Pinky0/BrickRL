@@ -1,4 +1,4 @@
-from .objective_base import LossModule
+from brl.agent.learner.operators.objective_base import LossModule
 from .composite_loss import (
     CompositeLoss,
     PolicyGradientLoss,
@@ -8,4 +8,3 @@ from .composite_loss import (
     make_ppo_loss,
     make_a2c_loss,
 )
-from .utils.hl_gauss import HLGaussLoss

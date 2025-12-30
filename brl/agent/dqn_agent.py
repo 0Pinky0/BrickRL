@@ -34,13 +34,43 @@ class DQNAgent(BRLAgent):
             self,
             model: nn.Module,
             device: torch.device,
+            gamma: float = 0.997,
+            lambda_: float = 0.8,
+            use_target_network: bool = False,
+            use_value_transform: bool = True,
+            target_epsilon: float = 0.01,
+            explore_type: str = 'epsilon_greedy',
+            epsilon: float = 0.9,
+            epsilon_min: float = 0.01,
+            epsilon_decay: float = 0.995,
     ):
         super().__init__(model, device)
+        self.gamma = gamma
+        self.lambda_ = lambda_
+        self.use_target_network = use_target_network
+        self.use_value_transform = use_value_transform
+        self.target_epsilon = target_epsilon
+
+        self.explore_type = explore_type
+        self.epsilon = epsilon
+        self.epsilon_min = epsilon_min
+        self.epsilon_decay = epsilon_decay
 
     def get_q_values(self, batch: TensorDict) -> torch.Tensor:
         observation = batch['observation']
         q_values = self.model(observation)
         return q_values
+
+    def get_loss_module(self) -> 'DQNLoss':
+        from .learner.operators import DQNLoss
+        return DQNLoss(
+            self,
+            self.gamma,
+            self.lambda_,
+            self.use_target_network,
+            self.use_value_transform,
+            self.target_epsilon,
+        )
 
     @staticmethod
     def sample_action_from_q(q_values: torch.Tensor, epsilons: torch.Tensor | float) -> tuple[Tensor, Tensor]:
@@ -54,14 +84,14 @@ class DQNAgent(BRLAgent):
         actions = action_dist.sample()
         return actions, action_probs
 
-    def exploit(self, batch: TensorDict, **kwargs):
+    def forward_exploit(self, batch: TensorDict, **kwargs):
         q_values = self.get_q_values(batch)
         greedy_actions = torch.argmax(q_values, dim=-1, keepdim=True)
         return {
             'action': greedy_actions,
         }
 
-    def explore(self, batch: TensorDict, **kwargs):
+    def forward_explore(self, batch: TensorDict, **kwargs):
         epsilons = 0.05
         q_values = self.get_q_values(batch)
         actions, action_probs = self.sample_action_from_q(q_values, epsilons)

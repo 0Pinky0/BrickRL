@@ -13,8 +13,7 @@ import torch
 from tensordict import TensorDict
 from torch import nn
 
-from brl.agent import BRLAgent
-from .objective_base import LossModule
+from brl.agent.learner.operators.objective_base import LossModule
 
 
 class CompositeLoss(LossModule):
@@ -45,7 +44,7 @@ class CompositeLoss(LossModule):
     
     def __init__(
             self,
-            agent: BRLAgent,
+            agent,
             losses: dict[str, tuple[LossModule, float]] | None = None,
             reduction: str = 'sum',
     ):
@@ -175,7 +174,7 @@ class PolicyGradientLoss(LossModule):
     
     def __init__(
             self,
-            agent: BRLAgent,
+            agent,
             advantage_key: str = 'advantage',
             normalize_advantage: bool = True,
     ):
@@ -219,7 +218,7 @@ class ClippedPolicyLoss(LossModule):
     
     def __init__(
             self,
-            agent: BRLAgent,
+            agent,
             clip_ratio: float = 0.2,
             advantage_key: str = 'advantage',
             normalize_advantage: bool = True,
@@ -302,7 +301,7 @@ class ValueLoss(LossModule):
     
     def __init__(
             self,
-            agent: BRLAgent,
+            agent,
             loss_type: str = 'mse',
             huber_delta: float = 1.0,
             value_key: str = 'value',
@@ -322,7 +321,7 @@ class ValueLoss(LossModule):
         # HL-Gauss 损失模块（延迟初始化）
         self._hl_gauss = None
         if loss_type == 'hl_gauss':
-            from .utils.hl_gauss import HLGaussLoss
+            from brl.agent.utils.hl_gauss import HLGaussLoss
             self._hl_gauss = HLGaussLoss(min_value, max_value, num_bins, sigma)
             self._value_logits_key = value_key + '_logits'
     
@@ -391,7 +390,7 @@ class EntropyLoss(LossModule):
     
     def __init__(
             self,
-            agent: BRLAgent,
+            agent,
             entropy_key: str = 'entropy',
     ):
         super().__init__(agent)
@@ -419,7 +418,7 @@ class EntropyLoss(LossModule):
 # ============ 预设组合 ============
 
 def make_ppo_loss(
-        agent: BRLAgent,
+        agent,
         clip_ratio: float = 0.2,
         value_coef: float = 0.5,
         entropy_coef: float = 0.01,
@@ -490,7 +489,7 @@ def make_ppo_loss(
 
 
 def make_a2c_loss(
-        agent: BRLAgent,
+        agent,
         value_coef: float = 0.5,
         entropy_coef: float = 0.01,
         normalize_advantage: bool = True,

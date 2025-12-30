@@ -5,6 +5,8 @@ import torch
 from tensordict import TensorDict
 from torch import nn
 
+from .learner import LossModule
+
 
 class BRLAgent(ABC):
     """
@@ -49,9 +51,17 @@ class BRLAgent(ABC):
         self.device = device
 
     @abstractmethod
-    def exploit(self, batch: TensorDict, **kwargs) -> dict[str, torch.Tensor]:
+    def get_loss_module(self) -> LossModule:
         pass
 
     @abstractmethod
-    def explore(self, batch: TensorDict, **kwargs) -> dict[str, torch.Tensor]:
+    def forward_exploit(self, batch: TensorDict, **kwargs) -> dict[str, torch.Tensor]:
+        pass
+
+    @abstractmethod
+    def forward_explore(self, batch: TensorDict, **kwargs) -> dict[str, torch.Tensor]:
+        pass
+
+    @abstractmethod
+    def forward_train(self, batch: TensorDict, **kwargs) -> dict[str, torch.Tensor]:
         pass

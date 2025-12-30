@@ -5,23 +5,24 @@ SMACv2 环境的安全包装器
 """
 
 import os
-import time
 import threading
+import time
+from typing import Optional
+
 import gymnasium as gym
 import numpy as np
-from typing import Optional, Dict, Any
 
 # 全局锁，用于序列化 SC2 进程启动
 _SC2_LAUNCH_LOCK = threading.Lock()
 
 # 进程级别的端口偏移计数器
-_ROLLOUT_WORKER_COUNTER = 0
+_PORT_OFFSET_COUNTER = 0
 _PORT_OFFSET_LOCK = threading.Lock()
 
 
 def get_unique_port_offset() -> int:
     """获取唯一的端口偏移量"""
-    global _ROLLOUT_WORKER_COUNTER
+    global _PORT_OFFSET_COUNTER
     with _PORT_OFFSET_LOCK:
         offset = _PORT_OFFSET_COUNTER
         _PORT_OFFSET_COUNTER += 1
@@ -56,7 +57,6 @@ class SmacV2EnvSafe(gym.Env):
             n_enemies: int = 11,
             stagger_launch: bool = True,
             stagger_delay: float = 0.5,
-            **kwargs,
     ):
         """
         Args:

@@ -1,33 +1,44 @@
+from enum import Enum
 from typing import Type, Optional
 
 import torch
-from tensordict import TensorDict
 from torch import multiprocessing as mp
 
 from .worker_base import Worker
-from ..components import EpisodicReplayBuffer, SharedModelWeights
+from ..components import SharedIPCBuffer, SharedModelWeights, LearnerReplayBuffer
 from ...agent import BRLAgent
+
+
+class LearnerState(Enum):
+    FETCHING = 0
+    TRAINING = 1
 
 
 class LearnerWorker(Worker):
     def __init__(
             self,
             agent: BRLAgent,
-            shared_weights: SharedModelWeights,
-            replay_buffer: EpisodicReplayBuffer,
+            weight_server: SharedModelWeights,
+            replay_buffer: SharedIPCBuffer,
             train_batch_size: int,
-            learning_rate: float,
             shutdown_event: Type[mp.Event],
+            learning_rate: float,
             report_queue: Optional[mp.Queue] = None,
     ):
         super().__init__(f'LearnerWorker', shutdown_event, report_queue)
+        # try:
+        #     psutil.Process().nice(0)
+        # except psutil.AccessDenied:
+        #     self.logger.warning('Low niceness requires sudo!')
         self._agent = agent
         self.device = self._agent.device
-        self._shared_weights = shared_weights
-        self._replay_buffer = replay_buffer
+        self._shared_weights = weight_server
+        self._shared_buffer = replay_buffer
+        self._local_buffer = LearnerReplayBuffer(
+
+        )
         self._train_batch_size = train_batch_size
-        self._loss_module = self._agent.loss_module
-        self.local_buffer = TensorDict.z
+        self._loss_module = self._agent.get_loss_module()
         # if hasattr(torch, 'compile'):
         #     self._loss_module = torch.compile(self._loss_module)
         #     self.logger.info('Loss module compiled!')
@@ -67,15 +78,15 @@ class LearnerWorker(Worker):
         # Request available trajectory
         processed_traj = []
         for _ in range(self._train_batch_size):
-            request_traj = self._replay_buffer.fetch_available_trajectory()
+            request_traj = self._shared_buffer.fetch_available_trajectory()
             processed_traj.append(request_traj)
 
         traj_indices = torch.tensor(processed_traj, dtype=torch.long)
-        train_batch = self._replay_buffer.get_trajectories(traj_indices).to(self.device, non_blocking=True)
+        train_batch = self._shared_buffer.get_trajectories(traj_indices).to(self.device, non_blocking=True)
         loss, metrics = self._learn_step(train_batch)
         self._upload_weights()
 
-        self._replay_buffer.release_trajectories(traj_indices)
+        self._shared_buffer.release_trajectories(traj_indices)
         self._report_metrics(metrics)
 
     def _upload_weights(self):

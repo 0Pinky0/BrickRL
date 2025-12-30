@@ -6,12 +6,14 @@ in separate processes, synchronizing weights periodically from shared memory.
 """
 from typing import Type
 
+import queue
+import psutil
 import torch
 import torch.multiprocessing as mp
 from typing import Optional, Type
 
 from .worker_base import Worker, WorkerPool
-from ..components import EpisodicReplayBuffer, SharedModelWeights
+from ..components import SharedIPCBuffer, SharedModelWeights
 from ...agent import BRLAgent
 
 
@@ -28,12 +30,17 @@ class InferenceWorker(Worker):
             self,
             agent: BRLAgent,
             shared_weights: SharedModelWeights,
-            replay_buffer: EpisodicReplayBuffer,
+            replay_buffer: SharedIPCBuffer,
             inference_batch_size: int,
             shutdown_event: Type[mp.Event],
             report_queue: Optional[mp.Queue] = None,
     ):
         super().__init__('InferenceWorker', shutdown_event, report_queue)
+        # try:
+        #     psutil.Process().nice(2)
+        # except psutil.AccessDenied:
+        #     self.logger.warning('Low niceness requires sudo!')
+
         self.agent = agent
         self._shared_weights = shared_weights
         self._replay_buffer = replay_buffer
@@ -57,14 +64,19 @@ class InferenceWorker(Worker):
         return
 
     def _on_work(self):
-        processed_traj = []
-        for _ in range(self.inference_batch_size):
-            request_traj = self._replay_buffer.fetch_action_request()
+        # Block for the first request to avoid busy waiting, then try to top up
+        # the batch with whatever is currently available (partial batch allowed).
+        processed_traj = [self._replay_buffer.fetch_action_request()]
+        while len(processed_traj) < self.inference_batch_size:
+            try:
+                request_traj = self._replay_buffer.fetch_action_request(block=False)
+            except queue.Empty:
+                break
             processed_traj.append(request_traj)
 
         traj_indices = torch.tensor(processed_traj, dtype=torch.long)
         infer_batch = self._replay_buffer.get_batch(traj_indices).to(self.device, non_blocking=True)
-        agent_outputs = self.agent.explore(infer_batch)
+        agent_outputs = self.agent.forward_explore(infer_batch)
         self._replay_buffer.write_actions(traj_indices, agent_outputs)
 
         # Always signal readiness to unblock RolloutWorkers
@@ -97,7 +109,7 @@ class InferenceWorkerPool(WorkerPool):
             num_workers: int,
             agent: BRLAgent,
             shared_weights: SharedModelWeights,
-            replay_buffer: EpisodicReplayBuffer,
+            replay_buffer: SharedIPCBuffer,
             inference_batch_size: int,
             report_queue: Optional[mp.Queue] = None,
     ):

@@ -1,13 +1,11 @@
-import logging
 import threading
-import time
-from typing import Optional, Type, Dict, Any
+from typing import Optional, Type
 import queue
 
 import torch
 import torch.multiprocessing as mp
 
-from ...utils import logger as brl_logger
+from brl.runner.utils import logger as brl_logger
 
 
 class Worker:
@@ -32,6 +30,7 @@ class Worker:
             shutdown_event: Type[mp.Event],
             report_queue: Optional[mp.Queue] = None,
     ):
+        torch.set_num_threads(1)
         torch.multiprocessing.set_sharing_strategy('file_system')
         self.worker_id = self.WorkerIdCounter.get_next_id(worker_name)
         self.shutdown_event = shutdown_event

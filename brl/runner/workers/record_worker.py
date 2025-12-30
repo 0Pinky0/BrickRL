@@ -1,11 +1,11 @@
-import time
 import queue
-import logging
-from collections import deque, defaultdict
+import time
+from collections import deque
+from typing import Optional
+
 import numpy as np
 import torch.multiprocessing as mp
 from torch.utils.tensorboard import SummaryWriter
-from typing import Optional
 
 from .worker_base import Worker
 

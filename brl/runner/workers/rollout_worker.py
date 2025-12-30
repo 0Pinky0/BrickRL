@@ -1,3 +1,4 @@
+from enum import Enum
 from typing import Optional, Callable, Type
 
 import gymnasium as gym
@@ -6,41 +7,43 @@ import torch
 import torch.multiprocessing as mp
 
 from .worker_base import Worker, WorkerPool
-from ..components.replay_buffer import EpisodicReplayBuffer
+from ..components.replay_buffer import SharedIPCBuffer
+
+
+class AsyncState(Enum):
+    DEFAULT = 0
+    WAITING_RESET = 1
+    WAITING_STEP = 2
+    WAITING_CALL = 3
 
 
 class RolloutWorker(Worker):
+    _rolls = {'Collector', 'Evaluator'}
+
     def __init__(
             self,
             env_creator: Callable[[], gym.Env],
-            replay_buffer: EpisodicReplayBuffer,
+            replay_buffer: SharedIPCBuffer,
             shutdown_event: Type[mp.Event],
+            is_evaluator: bool = False,
             report_queue: Optional[mp.Queue] = None,
             env_kwargs: Optional[dict] = None,
     ):
         super().__init__('RolloutWorker', shutdown_event, report_queue)
-        torch.set_num_threads(1)
-
-        # === 新增：CPU 核心绑定逻辑 ===
-        try:
-            # 获取当前进程对象
-            p = psutil.Process()
-            
-            # 获取系统逻辑核心数
-            num_cpus = psutil.cpu_count(logical=True)
-            
-            # 简单的绑定策略：根据 worker_id 取模
-            # 注意：通常建议预留 Core 0 给操作系统或主进程，所以这里 +1 或做偏移
-            # 假设 worker_id 从 1 开始
-            cpu_to_bind = self.worker_id % num_cpus
-            
-            # 设置亲和性 (Linux/Windows 均支持)
-            if hasattr(p, "cpu_affinity"):
-                p.cpu_affinity([cpu_to_bind])
-                self.logger.info(f'[{self._worker_name}] Bound to CPU Core: {cpu_to_bind}')
-        except Exception as e:
-            self.logger.warning(f'[{self._worker_name}] Failed to set CPU affinity: {e}')
-        # ============================
+        # try:
+        #     p = psutil.Process()
+        #     num_cpus = psutil.cpu_count(logical=True)
+        #     cpu_to_bind = self.worker_id % num_cpus
+        #
+        #     if hasattr(p, 'cpu_affinity'):
+        #         p.cpu_affinity([cpu_to_bind])
+        #         self.logger.info(f'[{self._worker_name}] Bound to CPU Core: {cpu_to_bind}')
+        # except Exception as e:
+        #     self.logger.warning(f'[{self._worker_name}] Failed to set CPU affinity: {e}')
+        # try:
+        #     psutil.Process().nice(12)
+        # except psutil.AccessDenied:
+        #     self.logger.warning('Low niceness requires sudo!')
 
         self._env_kwargs = {}
         if isinstance(env_kwargs, dict):
@@ -49,8 +52,8 @@ class RolloutWorker(Worker):
         self._replay_buffer = replay_buffer
 
         self._env: Optional[gym.Env] = None
-        self._traj_id = 0
-        self._max_step = self._replay_buffer.max_episode_steps
+        self._traj_id = -1
+        self._max_step = self._replay_buffer.sequence_length
 
     def _on_start(self):
         self._env = self._env_creator()
@@ -76,11 +79,9 @@ class RolloutWorker(Worker):
             # Cumulate Variants
             cur_step += 1
             episodic_return += reward
-            truncated |= cur_step >= self._max_step
             # Judge if done
             done = terminated | truncated
         self._replay_buffer.yield_trajectory(self._traj_id)
-        # self._logger.info(f'[{self._worker_name}] Episodic Return: {episodic_return}')
         self.advance_step(
             step_count=cur_step,
             step_type='env_step',
@@ -98,7 +99,7 @@ class RolloutWorker(Worker):
         )
         self.report(
             tag='Rollout',
-            key='episodic_return',
+            key='episode_return',
             value=episodic_return,
             step_type='env_step',
             agg_method='mean',
@@ -112,7 +113,7 @@ class RolloutWorkerPool(WorkerPool):
             self,
             num_workers: int,
             env_creator: Callable[[], gym.Env],
-            replay_buffer: EpisodicReplayBuffer,
+            replay_buffer: SharedIPCBuffer,
             report_queue: Optional[mp.Queue] = None,
             env_kwargs: Optional[dict] = None,
     ):

@@ -37,13 +37,33 @@ import torch
 import torch.multiprocessing as mp
 from gymnasium import Env
 
-from .components import EpisodicReplayBuffer, SharedModelWeights
+from .components import SharedIPCBuffer, SharedModelWeights
+from .utils import logger as brl_logger
 from .workers import InferenceWorkerPool, RolloutWorkerPool, LearnerWorker, RecordWorker
 from ..agent.agent_base import BRLAgent
-from ..utils import logger as brl_logger
 
 
-class EpisodicRunner:
+def dummy_run(
+        env_creator: Callable[[], Env],
+):
+    dummy_env = env_creator()
+    dummy_obs = dummy_env.observation_space.sample()
+    dummy_action = dummy_env.action_space.sample()
+    dummy_env.close()
+    del dummy_env
+    dummy_sample = {
+        'observation': dummy_obs,
+        'action': dummy_action,
+        'action_probs': torch.zeros((), dtype=torch.float32),
+        'reward': torch.zeros((), dtype=torch.float32),
+        'terminated': torch.zeros((), dtype=torch.bool),
+        'truncated': torch.zeros((), dtype=torch.bool),
+        'valid': torch.zeros((), dtype=torch.bool),
+    }
+    return dummy_sample
+
+
+class BrlRunner:
     """
     Main orchestrator for episodic data collection and training.
 
@@ -57,12 +77,12 @@ class EpisodicRunner:
             agent: BRLAgent,
             max_episode_steps: int,
             num_envs: int,
-            num_actors: int,
             infer_batch_size: int,
             train_batch_size: int,
-            experiment_name: str = None,
-            buffer_size: Optional[int] = None,
+            num_actors: int = 1,
+            rollout_buffer_size: Optional[int] = None,
             log_dir: str = None,
+            experiment_name: str = None,
     ):
         """
         Initialize the episodic collector.
@@ -78,21 +98,27 @@ class EpisodicRunner:
         self.num_actors = num_actors
         self.infer_batch_size = infer_batch_size
         self.train_batch_size = train_batch_size
-        self.buffer_size = buffer_size or 2 * self.num_envs
+        self.buffer_size = rollout_buffer_size or 2 * self.num_envs
+        self.buffer_size = max(self.num_envs, self.buffer_size)
         self._logger = brl_logger
-        self._log_dir = log_dir or '.'
+        self._log_dir = log_dir or './runs'
+        time_tag = time.strftime('%Y%m%d-%H%M%S', time.localtime())
+        self.experiment_name = '_'.join((
+            time_tag,
+            experiment_name or 'brl-experiment',
+        ))
 
         # Set multiprocessing start method
         mp.set_start_method('spawn', force=True)
 
         # Components (created on start)
-        self._replay_buffer: Optional[EpisodicReplayBuffer] = None
+        self._replay_buffer: Optional[SharedIPCBuffer] = None
         self._weight_server: Optional[SharedModelWeights] = None
 
         self._inference_pool: Optional[InferenceWorkerPool] = None
         self._rollout_pool: Optional[RolloutWorkerPool] = None
-        self._learner: Optional[LearnerWorker] = None
-        self._stats_worker: Optional[RecordWorker] = None
+        self._learner_worker: Optional[LearnerWorker] = None
+        self._record_worker: Optional[RecordWorker] = None
         self._shutdown_event: Optional[mp.Event] = None
         self._report_queue: Optional[mp.Queue] = None
 
@@ -134,9 +160,9 @@ class EpisodicRunner:
                     raise RuntimeError("Rollout worker exited unexpectedly")
                 if not _pool_alive(self._inference_pool):
                     raise RuntimeError("Inference worker exited unexpectedly")
-                if self._learner is not None and not _worker_alive(self._learner):
+                if self._learner_worker is not None and not _worker_alive(self._learner_worker):
                     raise RuntimeError("Learner worker exited unexpectedly")
-                if self._stats_worker is not None and not _worker_alive(self._stats_worker):
+                if self._record_worker is not None and not _worker_alive(self._record_worker):
                     raise RuntimeError("Stats worker exited unexpectedly")
 
                 time.sleep(poll_s)
@@ -158,11 +184,11 @@ class EpisodicRunner:
         self._report_queue = mp.Queue(maxsize=10000)
 
         self._weight_server = SharedModelWeights(self.agent.model)
-        self._replay_buffer = EpisodicReplayBuffer(
-            self.env_creator,
+        sample_recipe = dummy_run(self.env_creator)
+        self._replay_buffer = SharedIPCBuffer(
+            sample_recipe,
             self.buffer_size,
             self.max_episode_steps,
-            device=torch.device('cpu'),
         )
         # Rollout Worker
         self._rollout_pool = RolloutWorkerPool(
@@ -179,24 +205,25 @@ class EpisodicRunner:
             self.infer_batch_size,
             report_queue=self._report_queue,
         )
-        self._learner = LearnerWorker(
+        self._learner_worker = LearnerWorker(
             self.agent,
             self._weight_server,
             self._replay_buffer,
             self.train_batch_size,
             self._shutdown_event,
+            learning_rate=3e-4,
             report_queue=self._report_queue,
         )
-        self._stats_worker = RecordWorker(
+        self._record_worker = RecordWorker(
             report_queue=self._report_queue,
             shutdown_event=self._shutdown_event,
-            log_dir=f'{self._log_dir}/runs/brickrl_exp_{int(time.time())}',
+            log_dir=f'{self._log_dir}/{self.experiment_name}',
         )
 
         self._rollout_pool.start()
         self._inference_pool.start()
-        self._learner.start()
-        self._stats_worker.start()
+        self._learner_worker.start()
+        self._record_worker.start()
 
         # Wait for subprocess initialization to complete
         ready_timeout_s = 60.0
@@ -204,9 +231,9 @@ class EpisodicRunner:
             raise RuntimeError("Rollout workers failed to initialize in time")
         if self._inference_pool is not None and not self._inference_pool.wait_ready(timeout=ready_timeout_s):
             raise RuntimeError("Inference workers failed to initialize in time")
-        if self._learner is not None and not self._learner.wait_ready(timeout=ready_timeout_s):
+        if self._learner_worker is not None and not self._learner_worker.wait_ready(timeout=ready_timeout_s):
             raise RuntimeError("Learner worker failed to initialize in time")
-        if self._stats_worker is not None and not self._stats_worker.wait_ready(timeout=ready_timeout_s):
+        if self._record_worker is not None and not self._record_worker.wait_ready(timeout=ready_timeout_s):
             raise RuntimeError("Stats worker failed to initialize in time")
 
         self._started = True
@@ -233,14 +260,14 @@ class EpisodicRunner:
             self._inference_pool.shutdown(timeout=timeout / 3)
             self._logger.info('[EpisodicCollector] Inference workers stopped')
 
-        if self._learner is not None:
-            self._learner.join(timeout=timeout / 3)
-            self._learner.terminate()
+        if self._learner_worker is not None:
+            self._learner_worker.join(timeout=timeout / 3)
+            self._learner_worker.terminate()
             self._logger.info('[EpisodicCollector] Learner worker stopped')
 
-        if self._stats_worker is not None:
-            self._stats_worker.join(timeout=timeout / 3)
-            self._stats_worker.terminate()
+        if self._record_worker is not None:
+            self._record_worker.join(timeout=timeout / 3)
+            self._record_worker.terminate()
             self._logger.info('[EpisodicCollector] Stats worker stopped')
 
         self._started = False

@@ -1,9 +1,9 @@
 import torch
 from tensordict import TensorDict
 
-from ..objective_base import LossModule
-from ..utils import lambda_returns, q_at_actions, masked_reduce, value_transform, value_inv_transform
-from brl.agent.dqn_agent import DQNAgent
+from ..operators.objective_base import LossModule
+from ...utils import q_at_actions, masked_reduce, value_transform, value_inv_transform, lambda_returns
+from ... import DQNAgent
 
 
 class DQNLoss(LossModule):
@@ -15,29 +15,29 @@ class DQNLoss(LossModule):
             gamma: float = 0.99,
             lambda_: float = 0.8,
             use_target_network: bool = False,
-            q_value_transform: bool = True,
+            use_value_transform: bool = True,
             target_epsilon: float = 0.01,
     ):
         super().__init__(agent)
         self.gamma = gamma
         self.lambda_ = lambda_
         self.target_epsilon = target_epsilon
-        self.q_value_transform = q_value_transform
+        self.use_value_transform = use_value_transform
 
     def get_q_values(self, batch: TensorDict) -> tuple[torch.Tensor, torch.Tensor]:
         # Evaluate q values
         q_values = self.agent.get_q_values(batch)
-        cur_q_values, next_q_values = q_values[:, :-1], q_values[:, 1:].detach()
+        curr_q_values, next_q_values = q_values[:, :-1], q_values[:, 1:].detach()
         # Get actions
         online_actions = batch.get('action')[:, :-1]
         target_actions, _ = self.agent.sample_action_from_q(next_q_values, self.target_epsilon)
         # Gather q values via actions
-        online_q = q_at_actions(cur_q_values, online_actions)
+        online_q = q_at_actions(curr_q_values, online_actions)
         target_q = q_at_actions(next_q_values, target_actions)
         return online_q, target_q
 
-    def forward(self, batch: TensorDict) -> dict[str, torch.Tensor]:
-        cur_q_values, next_q_values = self.get_q_values(batch)
+    def forward(self, batch: TensorDict) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+        curr_q_values, next_q_values = self.get_q_values(batch)
         # Last step is only for terminal state
         batch = batch[:, :-1]
         rewards = batch.get('reward')
@@ -46,7 +46,7 @@ class DQNLoss(LossModule):
         valids = batch.get('valid')
 
         with torch.no_grad():
-            if self.q_value_transform:
+            if self.use_value_transform:
                 next_q_values = value_inv_transform(next_q_values)
             target_q = lambda_returns(
                 rewards,
@@ -57,18 +57,18 @@ class DQNLoss(LossModule):
                 gamma=self.gamma,
                 lambda_=self.lambda_,
             ).detach()
-            if self.q_value_transform:
+            if self.use_value_transform:
                 target_q = value_transform(target_q)
 
-        td_error = cur_q_values - target_q
+        td_error = curr_q_values - target_q
         q_loss = masked_reduce(torch.square(td_error), valids)
         with torch.no_grad():
-            if self.q_value_transform:
-                cur_q_values = value_inv_transform(cur_q_values)
-            mean_q = masked_reduce(cur_q_values, valids)
+            if self.use_value_transform:
+                curr_q_values = value_inv_transform(curr_q_values)
+            mean_q = masked_reduce(curr_q_values, valids)
             td_error_abs = masked_reduce(torch.abs(td_error), valids)
             valid_ratio = valids.float().mean()
-        return {
+        return q_loss, {
             'loss': q_loss,
             'mean_q': mean_q,
             'td_error': td_error_abs,
