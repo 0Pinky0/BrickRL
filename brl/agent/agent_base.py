@@ -51,10 +51,6 @@ class BRLAgent(ABC):
         self.device = device
 
     @abstractmethod
-    def get_loss_module(self) -> LossModule:
-        pass
-
-    @abstractmethod
     def forward_exploit(self, batch: TensorDict, **kwargs) -> dict[str, torch.Tensor]:
         pass
 
@@ -63,5 +59,5 @@ class BRLAgent(ABC):
         pass
 
     @abstractmethod
-    def forward_train(self, batch: TensorDict, **kwargs) -> dict[str, torch.Tensor]:
+    def forward_train(self, batch: TensorDict, **kwargs) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
         pass

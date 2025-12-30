@@ -61,17 +61,6 @@ class DQNAgent(BRLAgent):
         q_values = self.model(observation)
         return q_values
 
-    def get_loss_module(self) -> 'DQNLoss':
-        from .learner.operators import DQNLoss
-        return DQNLoss(
-            self,
-            self.gamma,
-            self.lambda_,
-            self.use_target_network,
-            self.use_value_transform,
-            self.target_epsilon,
-        )
-
     @staticmethod
     def sample_action_from_q(q_values: torch.Tensor, epsilons: torch.Tensor | float) -> tuple[Tensor, Tensor]:
         """Epsilon Greedy"""
