@@ -22,16 +22,8 @@ class PPOModel(nn.Module):
         self.value_encoder = SimbaEncoder(
             input_dim, hidden_dim, block_num, tail_layer_norm=True
         )
-        self.policy_head = nn.Sequential(
-            nn.Linear(hidden_dim, hidden_dim),
-            nn.ReLU(),
-            DiscretePolicyHead(hidden_dim, action_dim),
-        )
-        self.value_head = nn.Sequential(
-            nn.Linear(hidden_dim, hidden_dim),
-            nn.ReLU(),
-            nn.Linear(hidden_dim, 1),
-        )
+        self.policy_head = DiscretePolicyHead(hidden_dim, action_dim)
+        self.value_head = nn.Linear(hidden_dim, 1)
 
     def forward(self, obs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         logits = self.policy_head(self.policy_encoder(obs))

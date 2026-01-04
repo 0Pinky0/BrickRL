@@ -1,3 +1,4 @@
+import queue
 from enum import Enum
 from typing import Type, Optional
 
@@ -19,31 +20,32 @@ class LearnerWorker(Worker):
             self,
             agent: BRLAgent,
             weight_server: SharedModelWeights,
-            replay_buffer: SharedIPCBuffer,
+            rollout_buffer: SharedIPCBuffer,
             train_batch_size: int,
             shutdown_event: Type[mp.Event],
             learning_rate: float,
+            reset_buffer_after_learn: bool = True,
             report_queue: Optional[mp.Queue] = None,
     ):
         super().__init__(f'LearnerWorker', shutdown_event, report_queue)
-        # try:
-        #     psutil.Process().nice(0)
-        # except psutil.AccessDenied:
-        #     self.logger.warning('Low niceness requires sudo!')
-        self._agent = agent
-        self.device = self._agent.device
+        self.agent = agent
+        self.device = self.agent.device
         self._shared_weights = weight_server
-        self._shared_buffer = replay_buffer
-        self._local_buffer = LearnerReplayBuffer(
-
-        )
+        self._shared_buffer = rollout_buffer
         self._train_batch_size = train_batch_size
-        self._loss_module = self._agent.get_loss_module()
-        # if hasattr(torch, 'compile'):
-        #     self._loss_module = torch.compile(self._loss_module)
-        #     self.logger.info('Loss module compiled!')
+        self.max_replay_size = train_batch_size
+        self.min_replay_size = train_batch_size
+        self.reset_buffer_after_learn = reset_buffer_after_learn
 
-        self._optimizer = torch.optim.Adam(self._agent.model.parameters(), lr=learning_rate)
+        self._local_buffer = LearnerReplayBuffer(
+            data_spec=rollout_buffer.buffer[0, 0],
+            capacity=self.max_replay_size,
+            sequence_length=self._shared_buffer.sequence_length,
+            device=self.device,
+        )
+        # TODO: Maybe compile?
+
+        self._optimizer = torch.optim.Adam(self.agent.model.parameters(), lr=learning_rate)
 
     def _on_start(self):
         self._upload_weights()
@@ -53,7 +55,7 @@ class LearnerWorker(Worker):
 
     @torch.enable_grad()
     def _learn_step(self, batch):
-        loss, metrics = self._loss_module(batch)
+        loss, metrics = self.agent.forward_train(batch)
         loss.backward()
         self._optimizer.step()
         self._optimizer.zero_grad()
@@ -76,18 +78,37 @@ class LearnerWorker(Worker):
 
     def _on_work(self):
         # Request available trajectory
-        processed_traj = []
-        for _ in range(self._train_batch_size):
-            request_traj = self._shared_buffer.fetch_available_trajectory()
+        processed_traj = [self._shared_buffer.fetch_available_trajectory()]
+        while len(processed_traj) < self.max_replay_size - len(self._local_buffer):
+            try:
+                request_traj = self._shared_buffer.fetch_available_trajectory(block=False)
+            except queue.Empty:
+                break
             processed_traj.append(request_traj)
-
         traj_indices = torch.tensor(processed_traj, dtype=torch.long)
-        train_batch = self._shared_buffer.get_trajectories(traj_indices).to(self.device, non_blocking=True)
-        loss, metrics = self._learn_step(train_batch)
-        self._upload_weights()
-
+        new_batch = self._shared_buffer.get_trajectories(traj_indices).to(self.device, non_blocking=True)
+        self._local_buffer.insert(new_batch)
         self._shared_buffer.release_trajectories(traj_indices)
-        self._report_metrics(metrics)
+
+        if len(self._local_buffer) >= self.min_replay_size:
+            # train_batch = self._local_buffer.sample(self._train_batch_size)
+            train_batch = self._local_buffer._buffer[:]
+            loss, metrics = self._learn_step(train_batch)
+            self._upload_weights()
+            self._report_metrics(metrics)
+            if self.reset_buffer_after_learn:
+                self._local_buffer.reset()
+
+        # processed_traj = []
+        # for _ in range(self._train_batch_size):
+        #     request_traj = self._shared_buffer.fetch_available_trajectory()
+        #     processed_traj.append(request_traj)
+        # traj_indices = torch.tensor(processed_traj, dtype=torch.long)
+        # train_batch = self._shared_buffer.get_trajectories(traj_indices).to(self.device, non_blocking=True)
+        # loss, metrics = self._learn_step(train_batch)
+        # self._upload_weights()
+        # self._shared_buffer.release_trajectories(traj_indices)
+        # self._report_metrics(metrics)
 
     def _upload_weights(self):
-        self._shared_weights.update_weights(self._agent.model)
+        self._shared_weights.update_weights(self.agent.model)

@@ -36,11 +36,6 @@ class InferenceWorker(Worker):
             report_queue: Optional[mp.Queue] = None,
     ):
         super().__init__('InferenceWorker', shutdown_event, report_queue)
-        # try:
-        #     psutil.Process().nice(2)
-        # except psutil.AccessDenied:
-        #     self.logger.warning('Low niceness requires sudo!')
-
         self.agent = agent
         self._shared_weights = shared_weights
         self._replay_buffer = replay_buffer
@@ -68,10 +63,11 @@ class InferenceWorker(Worker):
         # the batch with whatever is currently available (partial batch allowed).
         processed_traj = [self._replay_buffer.fetch_action_request()]
         while len(processed_traj) < self.inference_batch_size:
-            try:
-                request_traj = self._replay_buffer.fetch_action_request(block=False)
-            except queue.Empty:
-                break
+            request_traj = self._replay_buffer.fetch_action_request()
+            # try:
+            #     request_traj = self._replay_buffer.fetch_action_request(block=False)
+            # except queue.Empty:
+            #     break
             processed_traj.append(request_traj)
 
         traj_indices = torch.tensor(processed_traj, dtype=torch.long)

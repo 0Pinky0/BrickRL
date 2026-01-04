@@ -27,7 +27,7 @@ if __name__ == '__main__':
     runner = BrlRunner(
         env_creator,
         dqn_agent,
-        max_episode_steps=200,
+        sequence_length=200,
         num_envs=16,
         num_actors=1,
         infer_batch_size=16,

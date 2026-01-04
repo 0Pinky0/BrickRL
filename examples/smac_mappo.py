@@ -3,36 +3,46 @@ from pathlib import Path
 
 import torch
 
-from brl.agent.dqn_agent import DQNAgent, DQNModel
+from brl.agent.mappo_agent import MAPPOAgent
 from brl.runner import BrlRunner
-from examples.envs import SmacV2EnvSafe
+from examples.envs.smacv1 import SMACv1
 
 logging.basicConfig(level=logging.INFO)
 device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+map_name = '3m'
 
 
 def env_creator():
-    return SmacV2EnvSafe()
+    return SMACv1(map_name=map_name)
 
 
 if __name__ == '__main__':
     cur_dir = str(Path(__file__).parent / 'runs')
 
+    dummy_env = env_creator()
+    env_info = dummy_env._env.get_env_info()
+    n_actions = env_info['n_actions']
+    obs_size = env_info['obs_shape']
+    state_size = env_info['state_shape']
+
+    dummy_obs, _ = dummy_env.reset()
     # Agent
-    dqn_agent = DQNAgent(
-        model=DQNModel(4, 2, 128),
+    ppo_agent = MAPPOAgent(
+        input_dim=obs_size,
+        state_dim=state_size,
+        action_dim=n_actions,
         device=device,
     )
     runner = BrlRunner(
         env_creator,
-        dqn_agent,
-        max_episode_steps=200,
+        ppo_agent,
         num_envs=8,
-        num_actors=1,
+        sequence_length=40,
+        train_batch_size=32,
         infer_batch_size=4,
-        train_batch_size=128,
-        buffer_size=256,
+        # rollout_buffer_size=256,
+        learning_rate=5e-4,
         log_dir=cur_dir,
-        experiment_name='smac_mappo',
+        experiment_name=f'{map_name}-mappo',
     )
     runner.run()

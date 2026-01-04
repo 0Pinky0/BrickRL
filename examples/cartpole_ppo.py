@@ -27,12 +27,13 @@ if __name__ == '__main__':
     runner = BrlRunner(
         env_creator,
         ppo_agent,
-        max_episode_steps=200,
         num_envs=16,
-        infer_batch_size=16,
+        sequence_length=40,
         train_batch_size=128,
-        buffer_size=256,
+        # infer_batch_size=16,
+        # rollout_buffer_size=256,
+        learning_rate=5e-4,
         log_dir=cur_dir,
-        experiment_name='cartpole-ppo-mlp-value',
+        experiment_name='cartpole-ppo-g099',
     )
     runner.run()

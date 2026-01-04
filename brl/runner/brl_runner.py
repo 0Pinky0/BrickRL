@@ -54,7 +54,7 @@ def dummy_run(
     dummy_sample = {
         'observation': dummy_obs,
         'action': dummy_action,
-        'action_probs': torch.zeros((), dtype=torch.float32),
+        'action_probs': torch.zeros((3), dtype=torch.float32),
         'reward': torch.zeros((), dtype=torch.float32),
         'terminated': torch.zeros((), dtype=torch.bool),
         'truncated': torch.zeros((), dtype=torch.bool),
@@ -75,12 +75,14 @@ class BrlRunner:
             self,
             env_creator: Callable[[], Env],
             agent: BRLAgent,
-            max_episode_steps: int,
+            sequence_length: int,
             num_envs: int,
-            infer_batch_size: int,
+            learning_rate: float,
             train_batch_size: int,
-            num_actors: int = 1,
+            infer_batch_size: Optional[int] = None,
             rollout_buffer_size: Optional[int] = None,
+            learner_buffer_size: Optional[int] = None,
+            num_actors: int = 1,
             log_dir: str = None,
             experiment_name: str = None,
     ):
@@ -93,13 +95,16 @@ class BrlRunner:
         self.env_creator = env_creator
         self.agent = agent
 
-        self.max_episode_steps = max_episode_steps
+        self.sequence_length = sequence_length
         self.num_envs = num_envs
         self.num_actors = num_actors
-        self.infer_batch_size = infer_batch_size
+        self.infer_batch_size = infer_batch_size or num_envs
         self.train_batch_size = train_batch_size
-        self.buffer_size = rollout_buffer_size or 2 * self.num_envs
-        self.buffer_size = max(self.num_envs, self.buffer_size)
+        self.rollout_buffer_size = rollout_buffer_size or 2 * self.num_envs
+        self.rollout_buffer_size = max(num_envs, self.rollout_buffer_size)
+        self.learner_buffer_size = learner_buffer_size or train_batch_size
+        self.learner_buffer_size = max(train_batch_size, self.learner_buffer_size)
+        self.learning_rate = learning_rate
         self._logger = brl_logger
         self._log_dir = log_dir or './runs'
         time_tag = time.strftime('%Y%m%d-%H%M%S', time.localtime())
@@ -187,8 +192,8 @@ class BrlRunner:
         sample_recipe = dummy_run(self.env_creator)
         self._replay_buffer = SharedIPCBuffer(
             sample_recipe,
-            self.buffer_size,
-            self.max_episode_steps,
+            self.rollout_buffer_size,
+            self.sequence_length,
         )
         # Rollout Worker
         self._rollout_pool = RolloutWorkerPool(
@@ -211,7 +216,7 @@ class BrlRunner:
             self._replay_buffer,
             self.train_batch_size,
             self._shutdown_event,
-            learning_rate=3e-4,
+            learning_rate=self.learning_rate,
             report_queue=self._report_queue,
         )
         self._record_worker = RecordWorker(

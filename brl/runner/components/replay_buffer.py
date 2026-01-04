@@ -116,6 +116,7 @@ class SharedIPCBuffer(TrajectoryReplayBuffer):
     def yield_trajectory(self, traj_idx: int):
         """Mark a trajectory's episode as complete."""
         self._ready_trajectories_queue.put(traj_idx)
+        return self.request_trajectory()
 
     def request_action(self, traj_idx: int):
         """Request an action from underlying buffer."""
@@ -137,12 +138,12 @@ class SharedIPCBuffer(TrajectoryReplayBuffer):
         """
         return self._action_request_queue.get(block=block, timeout=timeout)
 
-    def fetch_available_trajectory(self):
-        return self._ready_trajectories_queue.get()
+    def fetch_available_trajectory(self, block: bool = True, timeout: float | None = None):
+        return self._ready_trajectories_queue.get(block=block, timeout=timeout)
 
     def release_trajectories(self, traj_indices: torch.Tensor):
         for traj_idx in traj_indices:
-            self._free_trajectories_queue.put(traj_idx)
+            self._free_trajectories_queue.put(traj_idx, block=False)
 
     def write_actions(
             self,
@@ -182,26 +183,31 @@ class SharedIPCBuffer(TrajectoryReplayBuffer):
             terminated: Environment terminated flag
             truncated: Environment truncated flag
         """
+        # Init traj index if not available
+        if traj_idx < 0:
+            traj_idx = self.request_trajectory()
+
         step = self._step_ptrs[traj_idx].item()
-
-        # Sanity check for index
-        if step > self.sequence_length:
-            # Should normally not happen if rollout worker checks terminated | truncated
-            # But let's protect against writing out of bounds
-            return
-
-        # Write observation
-        if isinstance(observation, np.ndarray):
-            observation = torch.from_numpy(observation)
-        self._buffer['observation'][traj_idx, step] = observation
-        self._buffer['valid'][traj_idx, step] = valid
-
         # Write transition data (for non-initial steps)
         if step > 0:
             prev_step = step - 1
             self._buffer['reward'][traj_idx, prev_step] = reward
             self._buffer['terminated'][traj_idx, prev_step] = terminated
             self._buffer['truncated'][traj_idx, prev_step] = truncated
+
+        # Write observation of next step
+        if isinstance(observation, np.ndarray):
+            observation = torch.from_numpy(observation)
+        self._buffer['observation'][traj_idx, step] = observation
+        self._buffer['valid'][traj_idx, step] = not (terminated or truncated)  # truncated obs cannot be learned
+        if step == self.sequence_length:
+            # This is the last frame of current sequence
+            # We should free it and allocate a new sequence
+            # TODO: move current sequence's tail to the head of new sequence
+            traj_idx = self.yield_trajectory(traj_idx)
+            self._buffer['observation'][traj_idx, 0] = observation
+            self._buffer['valid'][traj_idx, 0] = not (terminated or truncated)
+        return traj_idx
 
     def get_batch(
             self,
@@ -244,11 +250,21 @@ class LearnerReplayBuffer(TrajectoryReplayBuffer):
         self._cur_size = 0
         self._cursor = torch.zeros((), dtype=torch.long)
 
-    def insert(self, trajectory: torch.Tensor):
+    def __len__(self):
+        return self._cur_size
+
+    def reset(self):
+        self._buffer.zero_()
+        self._cur_size = 0
+        self._cursor = torch.zeros((), dtype=torch.long)
+
+    def insert(self, trajectories: TensorDict):
+        # TODO: Batched circular insert
+        num_trajectories = len(trajectories)
         if self._cur_size < self.capacity:
-            self._cur_size += 1
-        self.buffer[self._cursor] = trajectory.to(self.device, non_blocking=True)
-        self._cursor = (self._cursor + 1) % self.capacity
+            self._cur_size += num_trajectories
+        self.buffer[self._cursor:self._cursor + num_trajectories] = trajectories
+        self._cursor = (self._cursor + num_trajectories) % self.capacity
 
     def sample(self, batch_size: int):
         index = torch.randint(

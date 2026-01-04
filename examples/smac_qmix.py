@@ -3,16 +3,16 @@ from pathlib import Path
 
 import torch
 
-from brl.agent.dqn_agent import DQNAgent, DQNModel
-from brl.runner import BrlRunner
-from examples.envs import SmacV2EnvSafe
+from brl.agent.dqn_agent import DQNAgent
+from brl.runner.brl_runner import BrlRunner
+from examples.envs.smacv2_gym_safe import SMACv2
 
 logging.basicConfig(level=logging.INFO)
 device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
 
 def env_creator():
-    return SmacV2EnvSafe()
+    return SMACv2()
 
 
 if __name__ == '__main__':
@@ -20,15 +20,13 @@ if __name__ == '__main__':
 
     # Agent
     dqn_agent = DQNAgent(
-        model=DQNModel(4, 2, 128),
         device=device,
     )
     runner = BrlRunner(
         env_creator,
         dqn_agent,
-        max_episode_steps=200,
+        sequence_length=200,
         num_envs=16,
-        num_actors=1,
         infer_batch_size=16,
         train_batch_size=128,
         buffer_size=256,

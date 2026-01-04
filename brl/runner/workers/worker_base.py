@@ -2,6 +2,7 @@ import threading
 from typing import Optional, Type
 import queue
 
+import psutil
 import torch
 import torch.multiprocessing as mp
 
@@ -42,6 +43,23 @@ class Worker:
         # Ready barrier: set in subprocess after _on_start() completes.
         # NOTE: This Event is created in the parent process and shared with the subprocess.
         self._ready_event = mp.Event()
+
+    def allocate_resource(self, niceness: int, bind_cpu: int):
+        if bind_cpu:
+            try:
+                p = psutil.Process()
+                num_cpus = psutil.cpu_count(logical=True)
+                cpu_to_bind = self.worker_id % num_cpus
+
+                if hasattr(p, 'cpu_affinity'):
+                    p.cpu_affinity([cpu_to_bind])
+                    self.logger.info(f'[{self._worker_name}] Bound to CPU Core: {cpu_to_bind}')
+            except Exception as e:
+                self.logger.warning(f'[{self._worker_name}] Failed to set CPU affinity: {e}')
+        try:
+            psutil.Process().nice(niceness)
+        except psutil.AccessDenied:
+            self.logger.warning(f'[{self._worker_name}] Low niceness requires sudo!')
 
     def advance_step(
             self,

@@ -4,7 +4,7 @@ import numpy as np
 from smacv2.env.starcraft2.wrapper import StarCraftCapabilityEnvWrapper
 
 
-class SmacV2Env(gym.Env):
+class SMACv2(gym.Env):
     metadata = {'render.modes': ['human']}
 
     def __init__(self):
@@ -48,12 +48,12 @@ class SmacV2Env(gym.Env):
             nvec=[n_actions] * n_agents,
         )
         self.observation_space = gym.spaces.Dict({
-            # 'state': gym.spaces.Box(
-            #     low=-np.inf,
-            #     high=np.inf,
-            #     shape=state_size,
-            #     dtype=np.float32,
-            # ),
+            'state': gym.spaces.Box(
+                low=-np.inf,
+                high=np.inf,
+                shape=state_size,
+                dtype=np.float32,
+            ),
             # 'cap': gym.spaces.Box(
             #     low=-np.inf,
             #     high=np.inf,

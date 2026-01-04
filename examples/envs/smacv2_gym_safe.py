@@ -29,7 +29,7 @@ def get_unique_port_offset() -> int:
     return offset
 
 
-class SmacV2EnvSafe(gym.Env):
+class SMACv2(gym.Env):
     """
     SMACv2 环境的安全包装器
 
@@ -39,9 +39,9 @@ class SmacV2EnvSafe(gym.Env):
     3. 资源泄露：确保进程正确关闭
 
     使用方法：
-        >>> env = SmacV2EnvSafe(env_id=0)  # 手动指定 ID
+        >>> env = SMACv2(env_id=0)  # 手动指定 ID
         >>> # 或者
-        >>> env = SmacV2EnvSafe()  # 自动分配 ID
+        >>> env = SMACv2()  # 自动分配 ID
     """
     metadata = {'render.modes': ['human']}
 
@@ -229,7 +229,7 @@ class SmacV2EnvSafe(gym.Env):
             self._initialized = False
 
 
-def make_smac_env_safe(env_id: Optional[int] = None) -> SmacV2EnvSafe:
+def make_smac_env_safe(env_id: Optional[int] = None) -> SMACv2:
     """
     创建安全的 SMACv2 环境工厂函数
 
@@ -238,7 +238,7 @@ def make_smac_env_safe(env_id: Optional[int] = None) -> SmacV2EnvSafe:
         >>> env_fns = [partial(make_smac_env_safe, env_id=i) for i in range(8)]
         >>> envs = AsyncVectorEnv(env_fns)
     """
-    return SmacV2EnvSafe(env_id=env_id)
+    return SMACv2(env_id=env_id)
 
 
 class SmacEnvFactory:
@@ -292,7 +292,7 @@ class SmacEnvFactory:
         """
 
         def _create_env():
-            return SmacV2EnvSafe(
+            return SMACv2(
                 env_id=env_id,
                 stagger_delay=self.stagger_delay * env_id,
                 **self.env_kwargs,

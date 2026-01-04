@@ -1,14 +1,13 @@
 from abc import abstractmethod, ABC
 from functools import wraps
+from typing import Iterable
 
 import torch
 from tensordict import TensorDict
 from torch import nn
 
-from .learner import LossModule
 
-
-class BRLAgent(ABC):
+class BRLAgent(ABC, nn.Module):
     """
     Base class for all agents.
 
@@ -16,39 +15,36 @@ class BRLAgent(ABC):
     An agent may be stateful (for example, rnn states)
     """
 
-    # 用于将返回的 dict 自动封装为 TensorDict，减少上层用户心智负担
-    _AUTO_WRAP_METHODS = ('explore', 'exploit')
-
-    def __init_subclass__(cls, **kwargs):
-        """自动给子类的关键接口套上 TensorDict 输出包装，减少样板代码."""
-        super().__init_subclass__(**kwargs)
-        for name in cls._AUTO_WRAP_METHODS:
-            fn = getattr(cls, name, None)
-            # 跳过未实现或已经包装过的函数
-            if fn is None or getattr(fn, '_auto_td_wrapped', False):
-                continue
-            wrapped = cls._to_tensordict(fn)
-            wrapped = torch.inference_mode()(wrapped)
-            wrapped._auto_td_wrapped = True  # 标记避免重复包装
-            setattr(cls, name, wrapped)
-
-    @staticmethod
-    def _to_tensordict(fn):
-        @wraps(fn)
-        def wrapper(self, batch: TensorDict, *args, **kwargs):
-            out = fn(self, batch, *args, **kwargs)
-            return TensorDict(out, batch.batch_size, device='cpu')
-
-        return wrapper
-
     def __init__(
             self,
             model: nn.Module,
             device: torch.device,
+            inference_only: bool = False,
     ):
-        # TODO: add support for multiple models
+        super().__init__()
         self.model = model.to(device)
         self.device = device
+        if inference_only:
+            for attr in self.get_non_inference_attributes():
+                parts = attr.split(".")
+                if not hasattr(self, parts[0]):
+                    continue
+                target_name = parts[0]
+                target_obj = getattr(self, target_name)
+                # Traverse from the next part on (if nested).
+                for part in parts[1:]:
+                    if not hasattr(target_obj, part):
+                        target_obj = None
+                        break
+                    target_name = part
+                    target_obj = getattr(target_obj, target_name)
+                # Delete, if target is valid.
+                if target_obj is not None:
+                    delattr(self, target_name)
+
+    @staticmethod
+    def get_non_inference_attributes() -> Iterable[str]:
+        return ()
 
     @abstractmethod
     def forward_exploit(self, batch: TensorDict, **kwargs) -> dict[str, torch.Tensor]:
@@ -61,3 +57,32 @@ class BRLAgent(ABC):
     @abstractmethod
     def forward_train(self, batch: TensorDict, **kwargs) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
         pass
+
+    def __init_subclass__(cls, **kwargs):
+        """自动给子类的关键接口套上 TensorDict 输出包装，减少样板代码."""
+        super().__init_subclass__(**kwargs)
+        for name in ('forward_exploit', 'forward_explore'):
+            fn = getattr(cls, name, None)
+            if fn is None or getattr(fn, '_wrapped', False):
+                continue
+            wrapped = cls._to_tensordict(fn)
+            wrapped = torch.inference_mode()(wrapped)
+            wrapped._wrapped = True
+            setattr(cls, name, wrapped)
+        for name in ('forward_train',):
+            fn = getattr(cls, name, None)
+            if fn is None or getattr(fn, '_wrapped', False):
+                continue
+            # wrapped = cls._to_tensordict(fn)
+            wrapped = torch.enable_grad()(fn)
+            wrapped._wrapped = True
+            setattr(cls, name, wrapped)
+
+    @staticmethod
+    def _to_tensordict(fn):
+        @wraps(fn)
+        def wrapper(self, batch: TensorDict, *args, **kwargs):
+            out = fn(self, batch, *args, **kwargs)
+            return TensorDict(out, batch.batch_size, device='cpu')
+
+        return wrapper

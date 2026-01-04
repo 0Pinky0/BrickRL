@@ -4,6 +4,7 @@ from tensordict import TensorDict
 
 from .agent_base import BRLAgent
 from .model.ppo_model import PPOModel
+from .utils import value_transform, value_inv_transform, masked_mean, masked_reduce, lambda_returns
 
 
 class PPOAgent(BRLAgent):
@@ -17,7 +18,7 @@ class PPOAgent(BRLAgent):
             self,
             model: PPOModel,
             device: torch.device,
-            gamma: float = 0.997,
+            gamma: float = 0.99,
             gae_lambda: float = 0.95,
             clip_ratio: float = 0.2,
             value_coef: float = 0.5,
@@ -101,7 +102,7 @@ class PPOAgent(BRLAgent):
                 truncated,
                 valids,
                 gamma=self.gamma,
-                gae_lambda=self.gae_lambda,
+                lambda_=self.gae_lambda,
             )
             advantages = returns - advantages
             if self.use_value_transform:
@@ -153,6 +154,8 @@ class PPOAgent(BRLAgent):
             'policy_loss': policy_loss.detach(),
             'value_loss': value_loss.detach(),
             'entropy': entropy_loss.detach(),
+            'value_mean': curr_values.detach().mean(),
+            'adv_mean': entropy_loss.detach(),
             'valid_ratio': valid_ratio,
             'clip_ratio': clip_ratio,
         }
