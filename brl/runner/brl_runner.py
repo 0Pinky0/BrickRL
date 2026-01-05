@@ -36,6 +36,7 @@ from typing import Optional, Callable, Any
 import torch
 import torch.multiprocessing as mp
 from gymnasium import Env
+from tensordict import TensorDict
 
 from .components import SharedIPCBuffer, SharedModelWeights
 from .utils import logger as brl_logger
@@ -45,6 +46,7 @@ from ..agent.agent_base import BRLAgent
 
 def dummy_run(
         env_creator: Callable[[], Env],
+        agent: BRLAgent,
 ):
     dummy_env = env_creator()
     dummy_obs = dummy_env.observation_space.sample()
@@ -54,12 +56,15 @@ def dummy_run(
     dummy_sample = {
         'observation': dummy_obs,
         'action': dummy_action,
-        'action_probs': torch.zeros((3), dtype=torch.float32),
+        'log_prob': torch.zeros((8,), dtype=torch.float32),
+        'worker_id': torch.zeros((), dtype=torch.int64),
         'reward': torch.zeros((), dtype=torch.float32),
         'terminated': torch.zeros((), dtype=torch.bool),
         'truncated': torch.zeros((), dtype=torch.bool),
         'valid': torch.zeros((), dtype=torch.bool),
     }
+    # agent_output = agent.forward_explore(TensorDict(dummy_sample).unsqueeze(0).unsqueeze(0).to(agent.device))
+    # dummy_sample.update(agent_output.squeeze(0).squeeze(0).to_dict(convert_tensors='numpy'))
     return dummy_sample
 
 
@@ -189,7 +194,7 @@ class BrlRunner:
         self._report_queue = mp.Queue(maxsize=10000)
 
         self._weight_server = SharedModelWeights(self.agent.model)
-        sample_recipe = dummy_run(self.env_creator)
+        sample_recipe = dummy_run(self.env_creator, self.agent)
         self._replay_buffer = SharedIPCBuffer(
             sample_recipe,
             self.rollout_buffer_size,

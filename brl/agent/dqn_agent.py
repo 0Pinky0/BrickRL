@@ -4,8 +4,9 @@ from torch import nn, Tensor
 from torch.distributions import Categorical
 
 from .agent_base import BRLAgent
-from .model.templates import SimbaEncoder
 from .model.heads import QHead
+from .model.templates import SimbaEncoder
+from .utils import value_transform, value_inv_transform, q_at_actions, masked_reduce, lambda_returns
 
 
 class DQNModel(nn.Module):
@@ -34,6 +35,7 @@ class DQNAgent(BRLAgent):
             self,
             model: nn.Module,
             device: torch.device,
+            worker_num: int,
             gamma: float = 0.997,
             lambda_: float = 0.8,
             use_target_network: bool = False,
@@ -50,6 +52,8 @@ class DQNAgent(BRLAgent):
         self.use_target_network = use_target_network
         self.use_value_transform = use_value_transform
         self.target_epsilon = target_epsilon
+
+        self.worker_num = worker_num
 
         self.explore_type = explore_type
         self.epsilon = epsilon
@@ -81,15 +85,66 @@ class DQNAgent(BRLAgent):
         }
 
     def forward_explore(self, batch: TensorDict, **kwargs):
-        epsilons = 0.05
+        epsilons = self._get_epsilons(batch)
         q_values = self.get_q_values(batch)
         actions, action_probs = self.sample_action_from_q(q_values, epsilons)
         return {
             'action': actions,
         }
 
-    def _get_epsilons(self, n: int, eps: float = 0.4, alpha: float = 7.0):
+    def evaluate_obs(self, batch: TensorDict) -> tuple[torch.Tensor, torch.Tensor]:
+        # Evaluate q values
+        q_values = self.get_q_values(batch)
+        curr_q_values, next_q_values = q_values[:, :-1], q_values[:, 1:].detach()
+        # Get actions
+        online_actions = batch.get('action')[:, :-1]
+        target_actions, _ = self.sample_action_from_q(next_q_values, self.target_epsilon)
+        # Gather q values via actions
+        online_q = q_at_actions(curr_q_values, online_actions)
+        target_q = q_at_actions(next_q_values, target_actions)
+        return online_q, target_q
+
+    def forward_train(self, batch: TensorDict, **kwargs):
+        curr_q_values, next_q_values = self.evaluate_obs(batch)
+        # Last step is only for terminal state
+        batch = batch[:, :-1]
+        rewards = batch.get('reward')
+        terminated = batch.get('terminated')
+        truncated = batch.get('truncated')
+        valids = batch.get('valid')
+
+        with torch.no_grad():
+            if self.use_value_transform:
+                next_q_values = value_inv_transform(next_q_values)
+            target_q = lambda_returns(
+                rewards,
+                next_q_values,
+                terminated,
+                truncated,
+                valids,
+                gamma=self.gamma,
+                lambda_=self.lambda_,
+            ).detach()
+            if self.use_value_transform:
+                target_q = value_transform(target_q)
+
+        td_error = curr_q_values - target_q
+        q_loss = masked_reduce(torch.square(td_error), valids)
+        with torch.no_grad():
+            if self.use_value_transform:
+                curr_q_values = value_inv_transform(curr_q_values)
+            mean_q = masked_reduce(curr_q_values, valids)
+            td_error_abs = masked_reduce(torch.abs(td_error), valids)
+            valid_ratio = valids.float().mean()
+        return q_loss, {
+            'loss': q_loss,
+            'mean_q': mean_q,
+            'td_error': td_error_abs,
+            'valid_ratio': valid_ratio,
+        }
+
+    def _get_epsilons(self, batch: TensorDict, eps: float = 0.4, alpha: float = 7.0):
+        worker_ids = batch.get('worker_id')
         eps = torch.tensor(eps, device=self.device)
-        ids = torch.arange(0, n, device=self.device)
-        epsilons = eps ** (1 + ids / (n - 1) * alpha)
-        return epsilons
+        epsilons = eps ** (1 + worker_ids / (self.worker_num - 1) * alpha)
+        return epsilons.unsqueeze(-1)

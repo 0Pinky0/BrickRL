@@ -48,7 +48,7 @@ class RolloutWorker(Worker):
     def _on_work(self):
         # Request available trajectory
         observation, info = self._env.reset()
-        self._traj_id = self._replay_buffer.write_transition(self._traj_id, observation)
+        self._traj_id = self._replay_buffer.write_transition(self._traj_id, self.worker_id, observation)
         # Define Env Loop Variants
         done = False
         cur_step = 0
@@ -58,7 +58,14 @@ class RolloutWorker(Worker):
             # Advance Environment Step
             action = self._replay_buffer.request_action(self._traj_id)
             observation, reward, terminated, truncated, info = self._env.step(action)
-            self._traj_id = self._replay_buffer.write_transition(self._traj_id, observation, reward, terminated, truncated)
+            self._traj_id = self._replay_buffer.write_transition(
+                self._traj_id,
+                self.worker_id,
+                observation,
+                reward,
+                terminated,
+                truncated,
+            )
             # Cumulate Variants
             cur_step += 1
             episode_return += reward

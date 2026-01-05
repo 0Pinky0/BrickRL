@@ -9,7 +9,7 @@ from examples.envs.smacv1 import SMACv1
 
 logging.basicConfig(level=logging.INFO)
 device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-map_name = '3m'
+map_name = '8m'
 
 
 def env_creator():
@@ -24,8 +24,8 @@ if __name__ == '__main__':
     n_actions = env_info['n_actions']
     obs_size = env_info['obs_shape']
     state_size = env_info['state_shape']
-
-    dummy_obs, _ = dummy_env.reset()
+    dummy_env.close()
+    del dummy_env
     # Agent
     ppo_agent = MAPPOAgent(
         input_dim=obs_size,
@@ -33,14 +33,26 @@ if __name__ == '__main__':
         action_dim=n_actions,
         device=device,
     )
+    # runner = BrlRunner(
+    #     env_creator,
+    #     ppo_agent,
+    #     num_envs=1,
+    #     sequence_length=40,
+    #     train_batch_size=32,
+    #     infer_batch_size=1,
+    #     rollout_buffer_size=2,
+    #     learning_rate=5e-4,
+    #     log_dir=cur_dir,
+    #     experiment_name=f'{map_name}-mappo',
+    # )
     runner = BrlRunner(
         env_creator,
         ppo_agent,
         num_envs=8,
         sequence_length=40,
         train_batch_size=32,
-        infer_batch_size=4,
-        # rollout_buffer_size=256,
+        infer_batch_size=8,
+        rollout_buffer_size=32,
         learning_rate=5e-4,
         log_dir=cur_dir,
         experiment_name=f'{map_name}-mappo',

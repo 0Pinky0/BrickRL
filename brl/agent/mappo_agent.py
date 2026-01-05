@@ -113,7 +113,7 @@ class MAPPOAgent(BRLAgent):
         action_probs = Categorical(logits=logits).log_prob(action)
         return {
             'action': action,
-            'action_probs': action_probs,
+            'log_prob': action_probs,
         }
 
     def forward_explore(self, batch: TensorDict, **kwargs) -> dict[str, torch.Tensor]:
@@ -123,7 +123,7 @@ class MAPPOAgent(BRLAgent):
         action_probs = dist.log_prob(action)
         return {
             'action': action,
-            'action_probs': action_probs,
+            'log_prob': action_probs,
         }
 
     def forward_train(self, batch: TensorDict, **kwargs) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
@@ -142,7 +142,7 @@ class MAPPOAgent(BRLAgent):
         dist = Categorical(logits=logits[:, :-1])  # exclude bootstrap obs
         entropy = dist.entropy()
         new_log_prob = dist.log_prob(actions)
-        old_log_prob = batch.get('action_probs')
+        old_log_prob = batch.get('log_prob')
 
         with torch.no_grad():
             advantages = curr_values.detach()

@@ -5,7 +5,6 @@ import gymnasium as gym
 import torch
 
 from brl.agent.dqn_agent import DQNAgent, DQNModel
-from brl.agent.learner.operators.dqn_loss import DQNLoss
 from brl.runner import BrlRunner
 
 logging.basicConfig(level=logging.INFO)
@@ -23,17 +22,17 @@ if __name__ == '__main__':
     dqn_agent = DQNAgent(
         model=DQNModel(4, 2, 128),
         device=device,
+        worker_num=16,
     )
     runner = BrlRunner(
         env_creator,
         dqn_agent,
-        sequence_length=200,
         num_envs=16,
-        num_actors=1,
-        infer_batch_size=16,
+        sequence_length=40,
         train_batch_size=128,
-        buffer_size=256,
+        infer_batch_size=16,
+        learning_rate=5e-4,
         log_dir=cur_dir,
-        experiment_name='cartpole_dqn',
+        experiment_name='cartpole-dqn',
     )
     runner.run()

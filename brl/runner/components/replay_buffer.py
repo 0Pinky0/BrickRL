@@ -167,6 +167,7 @@ class SharedIPCBuffer(TrajectoryReplayBuffer):
     def write_transition(
             self,
             traj_idx: int,
+            worker_id: int,
             observation: Any,
             reward: float = 0.0,
             terminated: bool = False,
@@ -200,6 +201,7 @@ class SharedIPCBuffer(TrajectoryReplayBuffer):
             observation = torch.from_numpy(observation)
         self._buffer['observation'][traj_idx, step] = observation
         self._buffer['valid'][traj_idx, step] = not (terminated or truncated)  # truncated obs cannot be learned
+        self._buffer['worker_id'][traj_idx, step] = worker_id
         if step == self.sequence_length:
             # This is the last frame of current sequence
             # We should free it and allocate a new sequence
@@ -207,6 +209,7 @@ class SharedIPCBuffer(TrajectoryReplayBuffer):
             traj_idx = self.yield_trajectory(traj_idx)
             self._buffer['observation'][traj_idx, 0] = observation
             self._buffer['valid'][traj_idx, 0] = not (terminated or truncated)
+            self._buffer['worker_id'][traj_idx, step] = worker_id
         return traj_idx
 
     def get_batch(

@@ -63,11 +63,11 @@ class InferenceWorker(Worker):
         # the batch with whatever is currently available (partial batch allowed).
         processed_traj = [self._replay_buffer.fetch_action_request()]
         while len(processed_traj) < self.inference_batch_size:
-            request_traj = self._replay_buffer.fetch_action_request()
-            # try:
-            #     request_traj = self._replay_buffer.fetch_action_request(block=False)
-            # except queue.Empty:
-            #     break
+            # request_traj = self._replay_buffer.fetch_action_request()
+            try:
+                request_traj = self._replay_buffer.fetch_action_request(block=False)
+            except queue.Empty:
+                break
             processed_traj.append(request_traj)
 
         traj_indices = torch.tensor(processed_traj, dtype=torch.long)

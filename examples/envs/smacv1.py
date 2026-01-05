@@ -63,7 +63,7 @@ class SMACv1(gym.Env):
         # cap = self._env.get_capabilities()
         avail_actions = self._get_avail_actions()
         avail_agents = [
-            agent.health <= 0
+            agent.health > 0
             for agent in self._env.agents.values()
         ]
         # self._env.get
