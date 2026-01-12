@@ -3,7 +3,7 @@ from pathlib import Path
 
 import torch
 
-from brl.agent.mappo_agent import MAPPOAgent
+from brl.algorithm.multi_agent.mappo_agent import MAPPOAgent
 from brl.runner import BrlRunner
 from examples.envs.smacv1 import SMACv1
 

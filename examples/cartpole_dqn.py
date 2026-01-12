@@ -4,7 +4,7 @@ from pathlib import Path
 import gymnasium as gym
 import torch
 
-from brl.agent.dqn_agent import DQNAgent, DQNModel
+from brl.algorithm.single_agent.dqn_agent import DQNAgent, DQNModel
 from brl.runner import BrlRunner
 
 logging.basicConfig(level=logging.INFO)

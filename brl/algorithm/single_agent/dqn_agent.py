@@ -3,10 +3,10 @@ from tensordict import TensorDict
 from torch import nn
 from torch.distributions import Categorical
 
-from .agent_base import BRLAgent
-from .model.heads import QHead
-from .model.templates import SimbaEncoder
-from .utils import value_transform, value_inv_transform, q_at_actions, masked_reduce, lambda_returns
+from brl.agent.agent_base import BRLAgent
+from brl.agent.modules.heads import QHead
+from brl.agent.modules.templates import SimbaEncoder
+from brl.agent.utils import value_transform, value_inv_transform, q_at_actions, masked_reduce, lambda_returns
 
 
 class DQNModel(nn.Module):

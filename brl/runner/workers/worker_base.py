@@ -1,12 +1,12 @@
+import queue
 import threading
 from typing import Optional, Type
-import queue
 
 import psutil
 import torch
 import torch.multiprocessing as mp
 
-from brl.runner.utils import logger as brl_logger
+from ..utils import logger as brl_logger
 
 
 class Worker:

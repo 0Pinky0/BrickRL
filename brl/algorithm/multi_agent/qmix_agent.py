@@ -3,9 +3,9 @@ from tensordict import TensorDict
 from torch import nn, Tensor
 from torch.distributions import Categorical
 
-from .agent_base import BRLAgent
-from .model.templates import SimbaEncoder
-from .model.heads import QHead
+from brl.agent.agent_base import BRLAgent
+from brl.agent.modules.templates import SimbaEncoder
+from brl.agent.modules.heads import QHead
 
 
 class QMixModel(nn.Module):

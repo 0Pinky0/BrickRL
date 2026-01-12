@@ -5,7 +5,7 @@ import gymnasium as gym
 import torch
 
 from brl.agent import PPOAgent
-from brl.agent.model import PPOModel
+from brl.agent.modules import PPOModel
 from brl.runner import BrlRunner
 
 logging.basicConfig(level=logging.INFO)

@@ -4,13 +4,11 @@ Inference Worker for Episodic Collection
 This module provides inference workers that run model inference
 in separate processes, synchronizing weights periodically from shared memory.
 """
-from typing import Type
 
-import queue
-import psutil
+from typing import Optional, Type
+
 import torch
 import torch.multiprocessing as mp
-from typing import Optional, Type
 
 from .worker_base import Worker, WorkerPool
 from ..components import SharedIPCBuffer, SharedModelWeights

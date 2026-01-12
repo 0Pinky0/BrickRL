@@ -1,9 +1,6 @@
-from enum import Enum
 from typing import Optional, Callable, Type
 
 import gymnasium as gym
-import psutil
-import torch
 import torch.multiprocessing as mp
 
 from .worker_base import Worker, WorkerPool

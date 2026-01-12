@@ -57,11 +57,11 @@ def dummy_run(
     dummy_sample = {
         'observation': dummy_obs,
         'action': dummy_action,
-        'worker_id': torch.zeros((), dtype=torch.int64),
         'reward': torch.zeros((), dtype=torch.float32),
         'terminated': torch.zeros((), dtype=torch.bool),
         'truncated': torch.zeros((), dtype=torch.bool),
         'valid': torch.zeros((), dtype=torch.bool),
+        'worker_id': torch.zeros((), dtype=torch.int64),
     }
     agent_output = agent.forward_inference(
         TensorDict(dummy_sample).unsqueeze(0).unsqueeze(0).to(agent.device))

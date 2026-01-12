@@ -4,7 +4,7 @@ import gymnasium as gym
 import torch
 from torch import multiprocessing as mp
 
-from brl.agent.dqn_agent import DQNAgent, DQNModel
+from brl.algorithm.single_agent.dqn_agent import DQNAgent, DQNModel
 from brl.runner.components import SharedIPCBuffer, SharedModelWeights
 from brl.runner.workers import RolloutWorkerPool, InferenceWorkerPool, LearnerWorker
 

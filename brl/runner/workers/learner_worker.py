@@ -99,16 +99,6 @@ class LearnerWorker(Worker):
             if self.reset_buffer_after_learn:
                 self._local_buffer.reset()
 
-        # processed_traj = []
-        # for _ in range(self._train_batch_size):
-        #     request_traj = self._shared_buffer.fetch_available_trajectory()
-        #     processed_traj.append(request_traj)
-        # traj_indices = torch.tensor(processed_traj, dtype=torch.long)
-        # train_batch = self._shared_buffer.get_trajectories(traj_indices).to(self.device, non_blocking=True)
-        # loss, metrics = self._learn_step(train_batch)
-        # self._upload_weights()
-        # self._shared_buffer.release_trajectories(traj_indices)
-        # self._report_metrics(metrics)
 
     def _upload_weights(self):
         self._shared_weights.update_weights(self.agent.model)
