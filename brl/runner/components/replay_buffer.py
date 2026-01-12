@@ -106,11 +106,16 @@ class SharedIPCBuffer(TrajectoryReplayBuffer):
         self.buffer.share_memory_()
         self._step_ptrs.share_memory_()
 
+    def reset_trajectory(self, traj_idx):
+        """Request and reset a trajectory from the underlying buffer."""
+        self._step_ptrs[traj_idx] = 0
+        self._buffer[traj_idx].zero_()
+        return traj_idx
+
     def request_trajectory(self):
         """Request and reset a trajectory from the underlying buffer."""
         traj_idx = self._free_trajectories_queue.get()
-        self._step_ptrs[traj_idx] = 0
-        self._buffer[traj_idx].zero_()
+        self.reset_trajectory(traj_idx)
         return traj_idx
 
     def yield_trajectory(self, traj_idx: int):
@@ -148,7 +153,7 @@ class SharedIPCBuffer(TrajectoryReplayBuffer):
     def write_actions(
             self,
             traj_indices: torch.Tensor,
-            actions: dict[str, torch.Tensor] | TensorDict,
+            actions: TensorDict,
     ):
         """Write an action to the underlying buffer."""
         step = self._step_ptrs[traj_indices]
@@ -172,7 +177,6 @@ class SharedIPCBuffer(TrajectoryReplayBuffer):
             reward: float = 0.0,
             terminated: bool = False,
             truncated: bool = False,
-            valid: bool = True,
     ):
         """
         Write a single step to the buffer.
@@ -206,10 +210,10 @@ class SharedIPCBuffer(TrajectoryReplayBuffer):
             # This is the last frame of current sequence
             # We should free it and allocate a new sequence
             # TODO: move current sequence's tail to the head of new sequence
-            traj_idx = self.yield_trajectory(traj_idx)
+            traj_idx = self.reset_trajectory(traj_idx) if worker_id < 0 else self.yield_trajectory(traj_idx)
             self._buffer['observation'][traj_idx, 0] = observation
             self._buffer['valid'][traj_idx, 0] = not (terminated or truncated)
-            self._buffer['worker_id'][traj_idx, step] = worker_id
+            self._buffer['worker_id'][traj_idx, 0] = worker_id
         return traj_idx
 
     def get_batch(

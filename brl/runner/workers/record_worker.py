@@ -47,7 +47,7 @@ class RecordWorker(Worker):
         except queue.Empty:
             pass
         except Exception as e:
-            self.logger.error(f"Error processing message: {e}")
+            self.logger.error(f'[{self._worker_name}] Error processing message: {e}')
 
     def _process_report(self, data):
         key, value, agg_method, step_type = data
@@ -60,8 +60,12 @@ class RecordWorker(Worker):
         # Store in buffer
         if key and value is not None:
             if key not in self.metrics_buffer:
+                window_size = self.smooth_window
+                if '_' in agg_method:
+                    agg_method, window_size = agg_method.split('_')[:2]
+                    window_size = int(window_size)
                 self.metrics_buffer[key] = {
-                    'values': deque(maxlen=self.smooth_window),
+                    'values': deque(maxlen=window_size),
                     'agg': agg_method,
                     'step_type': step_type,
                 }

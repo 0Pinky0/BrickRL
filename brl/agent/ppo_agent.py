@@ -53,23 +53,14 @@ class PPOAgent(BRLAgent):
         logits, value = self.model(obs)
         return logits, value
 
-    def forward_exploit(self, batch: TensorDict, **kwargs) -> dict[str, torch.Tensor]:
+    def forward_inference(self, batch: TensorDict, **kwargs) -> dict[str, torch.Tensor]:
         logits, value = self._policy_value(batch)
-        action = torch.argmax(logits, dim=-1)
-        action_probs = Categorical(logits=logits).log_prob(action)
+        action_dist = Categorical(logits=logits)
+        actions = self.sample_actions_maybe_greedy(batch, action_dist)
+        log_probs = action_dist.log_prob(actions)
         return {
-            'action': action,
-            'action_probs': action_probs,
-        }
-
-    def forward_explore(self, batch: TensorDict, **kwargs) -> dict[str, torch.Tensor]:
-        logits, value = self._policy_value(batch)
-        dist = Categorical(logits=logits)
-        action = dist.sample()
-        action_probs = dist.log_prob(action)
-        return {
-            'action': action,
-            'action_probs': action_probs,
+            'action': actions,
+            'log_prob': log_probs,
         }
 
     def forward_train(self, batch: TensorDict, **kwargs) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
@@ -88,7 +79,7 @@ class PPOAgent(BRLAgent):
         dist = Categorical(logits=logits[:, :-1])  # exclude bootstrap obs
         entropy = dist.entropy()
         new_log_prob = dist.log_prob(actions)
-        old_log_prob = batch.get('action_probs')
+        old_log_prob = batch.get('log_prob')
 
         with torch.no_grad():
             advantages = curr_values.detach()

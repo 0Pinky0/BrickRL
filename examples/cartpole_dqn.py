@@ -27,10 +27,9 @@ if __name__ == '__main__':
     runner = BrlRunner(
         env_creator,
         dqn_agent,
-        num_envs=16,
+        num_rollout_envs=16,
         sequence_length=40,
         train_batch_size=128,
-        infer_batch_size=16,
         learning_rate=5e-4,
         log_dir=cur_dir,
         experiment_name='cartpole-dqn',

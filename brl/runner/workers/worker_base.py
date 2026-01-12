@@ -94,12 +94,14 @@ class Worker:
             tag: Metric tag.
             key: Metric name (e.g., 'loss', 'episodic_return').
             value: Metric value.
-            agg_method: Aggregation method ('none', 'sum', 'mean', 'mean_time'). Default is 'none'.
+            agg_method: Aggregation method ('none', 'sum', 'mean'). Default is 'none'.
             step_type: ('none', 'train_step', 'collected_step', 'episode_num')
         """
         if self.report_queue is None:
             return
 
+        if '/' in key:
+            tag, key = key.split('/')[:2]
         data = (
             f'{tag}/{key}',
             value,

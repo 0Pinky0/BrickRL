@@ -46,12 +46,19 @@ class BRLAgent(ABC, nn.Module):
     def get_non_inference_attributes() -> Iterable[str]:
         return ()
 
-    @abstractmethod
-    def forward_exploit(self, batch: TensorDict, **kwargs) -> dict[str, torch.Tensor]:
-        pass
+    @staticmethod
+    def sample_actions_maybe_greedy(
+            batch: TensorDict,
+            action_dist: torch.distributions.Distribution,
+    ) -> torch.Tensor:
+        worker_ids = batch.get('worker_id')
+        greedy_actions = action_dist.mode
+        random_actions = action_dist.sample()
+        actions = torch.where(worker_ids < 0, greedy_actions, random_actions)
+        return actions
 
     @abstractmethod
-    def forward_explore(self, batch: TensorDict, **kwargs) -> dict[str, torch.Tensor]:
+    def forward_inference(self, batch: TensorDict, **kwargs) -> dict[str, torch.Tensor]:
         pass
 
     @abstractmethod
@@ -61,7 +68,7 @@ class BRLAgent(ABC, nn.Module):
     def __init_subclass__(cls, **kwargs):
         """自动给子类的关键接口套上 TensorDict 输出包装，减少样板代码."""
         super().__init_subclass__(**kwargs)
-        for name in ('forward_exploit', 'forward_explore'):
+        for name in ('forward_inference',):
             fn = getattr(cls, name, None)
             if fn is None or getattr(fn, '_wrapped', False):
                 continue

@@ -3,6 +3,42 @@ from torch import nn
 from torch.nn import functional as F
 
 
+class HLGaussValueHead(nn.Module):
+    def __init__(
+            self,
+            embed_dim: int,
+            num_bins: int,
+            min_value: float,
+            max_value: float,
+    ):
+        super().__init__()
+        self.num_bins = num_bins
+        self.value_projection = nn.Linear(embed_dim, num_bins)
+        self.register_buffer(
+            'support',
+            torch.linspace(
+                min_value,
+                max_value,
+                num_bins + 1,
+                dtype=torch.float32,
+            ),
+        )
+
+    def transform_to_probs(self, target: torch.Tensor) -> torch.Tensor:
+        cdf_evals = torch.special.erf(
+            (self.support.unsqueeze(0).unsqueeze(0) - target.unsqueeze(-1)) / (torch.sqrt(torch.tensor(2.0)) * 0.75)
+        )
+        z = cdf_evals[..., -1] - cdf_evals[..., 0]
+        bin_probs = cdf_evals[..., 1:] - cdf_evals[..., :-1]
+        return bin_probs / z.unsqueeze(-1)
+
+    def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        logits = self.value_projection(x)
+        probs = F.softmax(logits, dim=-1)
+        centers = (self.support[:-1] + self.support[1:]) / 2
+        return torch.sum(probs * centers, dim=-1, keepdim=False), logits
+
+
 class QHead(nn.Module):
     def __init__(
             self,

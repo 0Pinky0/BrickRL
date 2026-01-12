@@ -63,16 +63,16 @@ class InferenceWorker(Worker):
         # the batch with whatever is currently available (partial batch allowed).
         processed_traj = [self._replay_buffer.fetch_action_request()]
         while len(processed_traj) < self.inference_batch_size:
-            # request_traj = self._replay_buffer.fetch_action_request()
-            try:
-                request_traj = self._replay_buffer.fetch_action_request(block=False)
-            except queue.Empty:
-                break
+            request_traj = self._replay_buffer.fetch_action_request()
+            # try:
+            #     request_traj = self._replay_buffer.fetch_action_request(block=False)
+            # except queue.Empty:
+            #     break
             processed_traj.append(request_traj)
 
         traj_indices = torch.tensor(processed_traj, dtype=torch.long)
         infer_batch = self._replay_buffer.get_batch(traj_indices).to(self.device, non_blocking=True)
-        agent_outputs = self.agent.forward_explore(infer_batch)
+        agent_outputs = self.agent.forward_inference(infer_batch)
         self._replay_buffer.write_actions(traj_indices, agent_outputs)
 
         # Always signal readiness to unblock RolloutWorkers

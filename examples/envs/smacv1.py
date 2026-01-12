@@ -86,7 +86,10 @@ class SMACv1(gym.Env):
         truncated = self._env._episode_steps >= self._env.episode_limit
         if terminated or truncated:
             game_stats = self._env.get_stats()
-            info['extras'] = {'win_rate': game_stats['win_rate']}
+            info['extras'] = {
+                'win_rate': game_stats['win_rate'],
+                'battle_won': info['battle_won'],
+            }
         return observation, reward, terminated, truncated, info
 
     def render(self):

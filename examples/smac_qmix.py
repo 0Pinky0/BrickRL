@@ -48,7 +48,7 @@ if __name__ == '__main__':
     runner = BrlRunner(
         env_creator,
         ppo_agent,
-        num_envs=8,
+        num_rollout_envs=8,
         sequence_length=40,
         train_batch_size=32,
         infer_batch_size=6,

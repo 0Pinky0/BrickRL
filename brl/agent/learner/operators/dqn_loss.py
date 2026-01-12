@@ -30,7 +30,7 @@ class DQNLoss(LossModule):
         curr_q_values, next_q_values = q_values[:, :-1], q_values[:, 1:].detach()
         # Get actions
         online_actions = batch.get('action')[:, :-1]
-        target_actions, _ = self.agent.sample_action_from_q(next_q_values, self.target_epsilon)
+        target_actions, _ = self.agent.get_dist_from_q_values(next_q_values, self.target_epsilon)
         # Gather q values via actions
         online_q = q_at_actions(curr_q_values, online_actions)
         target_q = q_at_actions(next_q_values, target_actions)

@@ -10,7 +10,7 @@ from .worker_base import Worker, WorkerPool
 from ..components.replay_buffer import SharedIPCBuffer
 
 
-class AsyncState(Enum):
+class RolloutState(Enum):
     DEFAULT = 0
     WAITING_RESET = 1
     WAITING_STEP = 2
@@ -18,14 +18,11 @@ class AsyncState(Enum):
 
 
 class RolloutWorker(Worker):
-    _rolls = {'Collector', 'Evaluator'}
-
     def __init__(
             self,
             env_creator: Callable[[], gym.Env],
             replay_buffer: SharedIPCBuffer,
             shutdown_event: Type[mp.Event],
-            is_evaluator: bool = False,
             report_queue: Optional[mp.Queue] = None,
             env_kwargs: Optional[dict] = None,
     ):

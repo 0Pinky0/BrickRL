@@ -75,14 +75,7 @@ class QMixAgent(BRLAgent):
         actions = action_dist.sample()
         return actions, action_probs
 
-    def forward_exploit(self, batch: TensorDict, **kwargs):
-        q_values = self.get_q_values(batch)
-        greedy_actions = torch.argmax(q_values, dim=-1, keepdim=True)
-        return {
-            'action': greedy_actions,
-        }
-
-    def forward_explore(self, batch: TensorDict, **kwargs):
+    def forward_inference(self, batch: TensorDict, **kwargs):
         epsilons = self._get_epsilons(batch)
         q_values = self.get_q_values(batch)
         actions, action_probs = self.sample_action_from_q(q_values, epsilons)

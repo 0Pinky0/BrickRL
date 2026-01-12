@@ -48,7 +48,7 @@ class LearnerWorker(Worker):
         self._optimizer = torch.optim.Adam(self.agent.model.parameters(), lr=learning_rate)
 
     def _on_start(self):
-        self._upload_weights()
+        self._shared_weights.load_weights(self.agent.model)
 
     def _on_shutdown(self):
         pass

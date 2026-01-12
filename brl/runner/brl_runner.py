@@ -41,6 +41,7 @@ from tensordict import TensorDict
 from .components import SharedIPCBuffer, SharedModelWeights
 from .utils import logger as brl_logger
 from .workers import InferenceWorkerPool, RolloutWorkerPool, LearnerWorker, RecordWorker
+from .workers.evaluate_worker import EvaluatorWorkerPool
 from ..agent.agent_base import BRLAgent
 
 
@@ -56,15 +57,15 @@ def dummy_run(
     dummy_sample = {
         'observation': dummy_obs,
         'action': dummy_action,
-        'log_prob': torch.zeros((8,), dtype=torch.float32),
         'worker_id': torch.zeros((), dtype=torch.int64),
         'reward': torch.zeros((), dtype=torch.float32),
         'terminated': torch.zeros((), dtype=torch.bool),
         'truncated': torch.zeros((), dtype=torch.bool),
         'valid': torch.zeros((), dtype=torch.bool),
     }
-    # agent_output = agent.forward_explore(TensorDict(dummy_sample).unsqueeze(0).unsqueeze(0).to(agent.device))
-    # dummy_sample.update(agent_output.squeeze(0).squeeze(0).to_dict(convert_tensors='numpy'))
+    agent_output = agent.forward_inference(
+        TensorDict(dummy_sample).unsqueeze(0).unsqueeze(0).to(agent.device))
+    dummy_sample.update(agent_output.squeeze(0).squeeze(0).to_dict(convert_tensors='numpy'))
     return dummy_sample
 
 
@@ -81,9 +82,10 @@ class BrlRunner:
             env_creator: Callable[[], Env],
             agent: BRLAgent,
             sequence_length: int,
-            num_envs: int,
             learning_rate: float,
             train_batch_size: int,
+            num_rollout_envs: int,
+            num_evaluate_envs: int = 1,
             infer_batch_size: Optional[int] = None,
             rollout_buffer_size: Optional[int] = None,
             learner_buffer_size: Optional[int] = None,
@@ -101,12 +103,14 @@ class BrlRunner:
         self.agent = agent
 
         self.sequence_length = sequence_length
-        self.num_envs = num_envs
+        self.num_rollout_envs = num_rollout_envs
+        self.num_evaluate_envs = num_evaluate_envs
         self.num_actors = num_actors
-        self.infer_batch_size = infer_batch_size or num_envs
+
+        self.infer_batch_size = infer_batch_size or num_rollout_envs
         self.train_batch_size = train_batch_size
-        self.rollout_buffer_size = rollout_buffer_size or 2 * self.num_envs
-        self.rollout_buffer_size = max(num_envs, self.rollout_buffer_size)
+        self.rollout_buffer_size = rollout_buffer_size or 2 * num_rollout_envs + num_evaluate_envs
+        self.rollout_buffer_size = max(num_rollout_envs, self.rollout_buffer_size)
         self.learner_buffer_size = learner_buffer_size or train_batch_size
         self.learner_buffer_size = max(train_batch_size, self.learner_buffer_size)
         self.learning_rate = learning_rate
@@ -201,10 +205,13 @@ class BrlRunner:
             self.sequence_length,
         )
         # Rollout Worker
-        self._rollout_pool = RolloutWorkerPool(
-            self.num_envs,
-            self.env_creator,
+        self._learner_worker = LearnerWorker(
+            self.agent,
+            self._weight_server,
             self._replay_buffer,
+            self.train_batch_size,
+            self._shutdown_event,
+            learning_rate=self.learning_rate,
             report_queue=self._report_queue,
         )
         self._inference_pool = InferenceWorkerPool(
@@ -215,13 +222,16 @@ class BrlRunner:
             self.infer_batch_size,
             report_queue=self._report_queue,
         )
-        self._learner_worker = LearnerWorker(
-            self.agent,
-            self._weight_server,
+        self._rollout_pool = RolloutWorkerPool(
+            self.num_rollout_envs,
+            self.env_creator,
             self._replay_buffer,
-            self.train_batch_size,
-            self._shutdown_event,
-            learning_rate=self.learning_rate,
+            report_queue=self._report_queue,
+        )
+        self._evaluate_pool = EvaluatorWorkerPool(
+            self.num_evaluate_envs,
+            self.env_creator,
+            self._replay_buffer,
             report_queue=self._report_queue,
         )
         self._record_worker = RecordWorker(
@@ -231,8 +241,9 @@ class BrlRunner:
         )
 
         self._rollout_pool.start()
-        self._inference_pool.start()
+        self._evaluate_pool.start()
         self._learner_worker.start()
+        self._inference_pool.start()
         self._record_worker.start()
 
         # Wait for subprocess initialization to complete

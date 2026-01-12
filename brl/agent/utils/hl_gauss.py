@@ -12,6 +12,7 @@ class HLGaussLoss(nn.Module):
             max_value: float,
             num_bins: int,
             sigma: float,
+            device: torch.device,
     ):
         super().__init__()
         self.min_value = min_value
@@ -24,6 +25,7 @@ class HLGaussLoss(nn.Module):
                 max_value,
                 num_bins + 1,
                 dtype=torch.float32,
+                device=device,
             ),
             requires_grad=False,
         )
@@ -33,7 +35,7 @@ class HLGaussLoss(nn.Module):
 
     def transform_to_probs(self, target: torch.Tensor) -> torch.Tensor:
         cdf_evals = torch.special.erf(
-            (self.support - target) / (torch.sqrt(torch.tensor(2.0)) * self.sigma)
+            (self.support.unsqueeze(0).unsqueeze(0) - target.unsqueeze(-1)) / (torch.sqrt(torch.tensor(2.0)) * self.sigma)
         )
         z = cdf_evals[..., -1] - cdf_evals[..., 0]
         bin_probs = cdf_evals[..., 1:] - cdf_evals[..., :-1]
