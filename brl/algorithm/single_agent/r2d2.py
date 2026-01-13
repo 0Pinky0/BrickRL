@@ -36,7 +36,7 @@ class R2D2Model(nn.Module):
         q_values = self.head(self.rnn_norm(embeds))
 
         if origin_ndim == 2:
-            x, h = x.squeeze(1), h.squeeze(0)
+            q_values, h = q_values.squeeze(1), h.squeeze(0)
         return q_values, h
 
 
@@ -92,6 +92,8 @@ class R2D2Agent(BRLAgent):
     def get_q_values(self, batch: TensorDict) -> tuple[torch.Tensor, torch.Tensor]:
         observation = batch['observation']
         rnn_state = batch['rnn_state']
+        if rnn_state.ndim == 3:
+            rnn_state = rnn_state[:, :1].transpose(0, 1).contiguous()
         q_values, new_state = self.model(observation, rnn_state)
         return q_values, new_state
 
@@ -137,7 +139,24 @@ class R2D2Agent(BRLAgent):
             }
         }
 
+    def burn_in(self, batch_burn_in):
+        observation = batch_burn_in['observation']
+        online_state = batch_burn_in['rnn_state'][:, :1]
+        online_state = online_state.transpose(0, 1).contiguous()
+        _, burn_in_state = self.model(observation, online_state)
+        burn_in_state = burn_in_state.transpose(0, 1)
+        valid_mask = batch_burn_in['valid'][:, -1:].unsqueeze(-1)
+        burn_in_state = torch.where(
+            valid_mask,
+            burn_in_state,
+            torch.zeros_like(burn_in_state),
+        )
+        return burn_in_state.squeeze(1)
+
     def forward_train(self, batch: TensorDict, **kwargs):
+        batch_burn_in, batch = batch[:, :self.burn_in_length], batch[:, self.burn_in_length:]
+        burn_in_state = self.burn_in(batch_burn_in)
+        batch['rnn_state'][:, 0] = burn_in_state
         curr_q_values, next_q_values = self.get_selected_values(batch)
         # Last step is only for terminal state
         batch = batch[:, :-1]

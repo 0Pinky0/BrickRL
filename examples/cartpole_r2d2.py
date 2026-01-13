@@ -41,6 +41,6 @@ if __name__ == '__main__':
         max_replay_size=1000,
         learning_rate=5e-4,
         log_dir=cur_dir,
-        experiment_name='cartpole-dqn',
+        experiment_name='cartpole-r2d2',
     )
     runner.run()

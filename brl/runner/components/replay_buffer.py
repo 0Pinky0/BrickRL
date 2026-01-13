@@ -231,7 +231,7 @@ class RolloutBuffer(TrajectoryBuffer):
             self._buffer[traj_indices, step] = agent_outputs.select(*keys)
 
         next_states = agent_outputs.get('next', None)
-        if next_states:
+        if next_states is not None:
             keys = [k for k in next_states.keys() if k in self._buffer.keys()]
             if keys:
                 self._buffer[traj_indices, step + 1] = next_states.select(*keys)
