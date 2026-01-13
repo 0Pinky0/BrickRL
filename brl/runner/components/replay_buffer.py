@@ -273,7 +273,7 @@ class RolloutBuffer(TrajectoryBuffer):
         self._buffer['observation'][traj_idx, step] = observation
         self._buffer['valid'][traj_idx, step] = not (terminated or truncated)  # truncated obs cannot be learned
         self._buffer['worker_id'][traj_idx, step] = worker_id
-        if step == self.sequence_length:
+        if step == self.sequence_length and not (terminated or truncated):
             # This is the last frame of current sequence
             # We should free it and allocate a new sequence
             overlap_len = self._sequence_overlap + 1  # one more available step
@@ -353,6 +353,14 @@ class ReplayBuffer(TrajectoryBuffer):
         )
         self._cur_size = 0
         self._cursor = torch.zeros((), dtype=torch.long)
+
+    @property
+    def storage_device(self) -> torch.device:
+        return torch.device('cpu') if self._memmap else self.device
+
+    @property
+    def sampler_device(self) -> torch.device:
+        return self.device
 
     def __len__(self):
         return self._cur_size

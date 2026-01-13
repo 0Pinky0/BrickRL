@@ -95,8 +95,8 @@ class LearnerWorker(Worker):
             processed_traj.append(request_traj)
         traj_indices = torch.tensor(processed_traj, dtype=torch.long)
         batches_to_insert = self.rollout_buffer.get_trajectories(traj_indices)
-        if not self._local_buffer._memmap:
-            batches_to_insert = batches_to_insert.to(self.device, non_blocking=True)
+        if self._local_buffer.storage_device != batches_to_insert.device:
+            batches_to_insert = batches_to_insert.to(self._local_buffer.storage_device, non_blocking=True)
         self._local_buffer.insert(batches_to_insert)
         self.rollout_buffer.release_trajectories(traj_indices)
 

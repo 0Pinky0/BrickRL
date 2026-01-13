@@ -22,20 +22,35 @@ class R2D2Model(nn.Module):
         self.encoder = SimbaEncoder(
             input_dim, hidden_dim, block_num, tail_layer_norm=True
         )
+        self.rnn = nn.GRU(hidden_dim, hidden_dim, batch_first=True)
+        self.rnn_norm = nn.LayerNorm(hidden_dim)
         self.head = QHead(hidden_dim, action_dim, dueling)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        logits = self.encoder(x)
-        q_values = self.head(logits)
-        return q_values
+    def forward(self, x: torch.Tensor, h: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        origin_ndim = h.ndim
+        if origin_ndim == 2:
+            x, h = x.unsqueeze(1), h.unsqueeze(0)
+
+        embeds = self.encoder(x)
+        embeds, h = self.rnn(embeds, h)
+        q_values = self.head(self.rnn_norm(embeds))
+
+        if origin_ndim == 2:
+            x, h = x.squeeze(1), h.squeeze(0)
+        return q_values, h
 
 
 class R2D2Agent(BRLAgent):
     def __init__(
             self,
-            model: nn.Module,
+            input_dim: int,
+            action_dim: int,
             device: torch.device,
+            burn_in_length: int,
             worker_num: int,
+            hidden_dim: int = 128,
+            block_num: int = 2,
+            dueling: bool = True,
             gamma: float = 0.997,
             lambda_: float = 0.8,
             use_target_network: bool = False,
@@ -46,12 +61,19 @@ class R2D2Agent(BRLAgent):
             epsilon_min: float = 0.01,
             epsilon_decay: float = 0.995,
     ):
+        model = R2D2Model(input_dim,
+                          action_dim,
+                          hidden_dim,
+                          block_num,
+                          dueling)
+        self.rnn_state_dim = hidden_dim
         super().__init__(model, device)
         self.gamma = gamma
         self.lambda_ = lambda_
         self.use_target_network = use_target_network
         self.use_value_transform = use_value_transform
         self.target_epsilon = target_epsilon
+        self.burn_in_length = burn_in_length
 
         self.worker_num = worker_num
 
@@ -67,14 +89,15 @@ class R2D2Agent(BRLAgent):
         epsilons = torch.where(worker_ids < 0, 0.0, epsilons)
         return epsilons.unsqueeze(-1)
 
-    def get_q_values(self, batch: TensorDict) -> torch.Tensor:
+    def get_q_values(self, batch: TensorDict) -> tuple[torch.Tensor, torch.Tensor]:
         observation = batch['observation']
-        q_values = self.model(observation)
-        return q_values
+        rnn_state = batch['rnn_state']
+        q_values, new_state = self.model(observation, rnn_state)
+        return q_values, new_state
 
     def get_selected_values(self, batch: TensorDict) -> tuple[torch.Tensor, torch.Tensor]:
         # Evaluate q values
-        q_values = self.get_q_values(batch)
+        q_values, new_state = self.get_q_values(batch)
         curr_q_values, next_q_values = q_values[:, :-1], q_values[:, 1:].detach()
         # Get actions
         online_actions = batch.get('action')[:, :-1]
@@ -97,13 +120,21 @@ class R2D2Agent(BRLAgent):
         action_dist = Categorical(probs=action_probs)
         return action_dist
 
+    def init_extras(self):
+        return {
+            'rnn_state': torch.zeros(self.rnn_state_dim, dtype=torch.float32),
+        }
+
     def forward_inference(self, batch: TensorDict, **kwargs):
         epsilons = self.get_epsilons(batch)
-        q_values = self.get_q_values(batch)
+        q_values, new_state = self.get_q_values(batch)
         action_dist = self.get_dist_from_q_values(q_values, epsilons)
         actions = self.sample_actions_from_dist(batch, action_dist)
         return {
             'action': actions,
+            'next': {
+                'rnn_state': new_state,
+            }
         }
 
     def forward_train(self, batch: TensorDict, **kwargs):

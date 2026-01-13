@@ -51,8 +51,7 @@ class BRLAgent(ABC, nn.Module):
     def get_non_inference_attributes() -> Iterable[str]:
         return ()
 
-    @property
-    def default_rnn_state(self) -> Optional[dict[str, torch.Tensor]]:
+    def init_extras(self) -> Optional[dict[str, torch.Tensor]]:
         """
         Default RNN hidden state for new trajectories.
         
@@ -71,7 +70,7 @@ class BRLAgent(ABC, nn.Module):
                     'lstm_c': torch.zeros(self.hidden_size),
                 }
         """
-        return None
+        return {}
 
     @staticmethod
     def sample_actions_from_dist(
@@ -108,8 +107,8 @@ class BRLAgent(ABC, nn.Module):
                 action, (new_h, new_c) = self.model(obs, (h, c))
                 
                 return {
-                    "action": action,
-                    "next_state": {"lstm_h": new_h, "lstm_c": new_c}
+                    'action': action,
+                    'next': {'lstm_h': new_h, 'lstm_c': new_c}
                 }
         """
         pass
@@ -120,8 +119,8 @@ class BRLAgent(ABC, nn.Module):
         Forward pass for training.
         
         For recurrent agents with burn-in, the batch may contain:
-        - "burn_in": TensorDict with burn-in segment (run to warm up hidden states)
-        - "train": TensorDict with training segment
+        - 'burn_in': TensorDict with burn-in segment (run to warm up hidden states)
+        - 'train': TensorDict with training segment
         - Or a flat trajectory if burn-in is handled separately
         
         Args:
