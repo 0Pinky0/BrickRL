@@ -4,7 +4,7 @@ from pathlib import Path
 import gymnasium as gym
 import torch
 
-from brl.algorithm.single_agent.dqn_agent import DQNAgent, DQNModel
+from brl.algorithm import DQNAgent, DQNModel
 from brl.runner import BrlRunner
 
 logging.basicConfig(level=logging.INFO)
@@ -29,7 +29,11 @@ if __name__ == '__main__':
         dqn_agent,
         num_rollout_envs=16,
         sequence_length=40,
-        train_batch_size=128,
+        learning_batch_size=128,
+        replay_period=32,
+        replay_epochs=1,
+        min_replay_size=128,
+        max_replay_size=1000,
         learning_rate=5e-4,
         log_dir=cur_dir,
         experiment_name='cartpole-dqn',

@@ -29,7 +29,7 @@ Data Flow:
     5. LearnerWorker collects ready trajectories, trains, updates SharedWeights
     6. InferenceWorkers periodically sync from SharedWeights
 """
-
+import math
 import time
 from typing import Optional, Callable, Any
 
@@ -38,7 +38,7 @@ import torch.multiprocessing as mp
 from gymnasium import Env
 from tensordict import TensorDict
 
-from .components import SharedIPCBuffer, SharedModelWeights
+from .components import RolloutBuffer, SharedModelWeights
 from .utils import logger as brl_logger
 from .workers import InferenceWorkerPool, RolloutWorkerPool, LearnerWorker, RecordWorker
 from .workers.evaluate_worker import EvaluatorWorkerPool
@@ -83,12 +83,18 @@ class BrlRunner:
             agent: BRLAgent,
             sequence_length: int,
             learning_rate: float,
-            train_batch_size: int,
+            learning_batch_size: int,
             num_rollout_envs: int,
             num_evaluate_envs: int = 1,
             infer_batch_size: Optional[int] = None,
-            rollout_buffer_size: Optional[int] = None,
-            learner_buffer_size: Optional[int] = None,
+            rollout_buffer_scale: int | float = 2,
+            min_replay_size: Optional[int] = None,
+            max_replay_size: Optional[int] = None,
+            replay_period: Optional[int] = None,
+            replay_epochs: Optional[int] = None,
+            replay_memmap: bool = False,
+            replay_memmap_path: str = None,
+            sequence_overlap: int = 0,
             num_actors: int = 1,
             log_dir: str = None,
             experiment_name: str = None,
@@ -97,22 +103,48 @@ class BrlRunner:
         Initialize the episodic collector.
 
         Args:
-            env_creator: Factory function to create environments
+            env_creator: Factory function to create environments.
+            agent: Agent to be trained.
+            sequence_length: Sequence length of each sample.
+            sequence_overlap: How many steps to overlap between adjacent trajectories
+            learning_rate: Optimizer learning rate.
+            learning_batch_size: Batch size of a single learn step.
+            num_actors: Number of inference worker to deploy.
+            num_rollout_envs: Number of environments for rollout.
+            num_evaluate_envs: Number of environments for evaluate.
+            infer_batch_size: Max batch size to start an inference.
+            rollout_buffer_scale: How many times the buffer size is relative to env numbers.
+            min_replay_size: Minimum sample number to begin learning.
+            max_replay_size: Maximum sample number of the replay buffer.
+            replay_period: How many sample to receive between adjacent learner step.
+            replay_epochs: How many epoches to be trained in a learner step.
+            replay_memmap: Whether use memmap tensor as replay buffer storage (Recommended for large buffers).
+            replay_memmap_path: Path to store memmap files.
+            log_dir: Path to store logs and checkpoints.
+            experiment_name: Name of the experiment.
         """
         self.env_creator = env_creator
         self.agent = agent
 
         self.sequence_length = sequence_length
+        self.sequence_overlap = sequence_overlap
         self.num_rollout_envs = num_rollout_envs
         self.num_evaluate_envs = num_evaluate_envs
         self.num_actors = num_actors
 
         self.infer_batch_size = infer_batch_size or num_rollout_envs
-        self.train_batch_size = train_batch_size
-        self.rollout_buffer_size = rollout_buffer_size or 2 * num_rollout_envs + num_evaluate_envs
-        self.rollout_buffer_size = max(num_rollout_envs, self.rollout_buffer_size)
-        self.learner_buffer_size = learner_buffer_size or train_batch_size
-        self.learner_buffer_size = max(train_batch_size, self.learner_buffer_size)
+        self.train_batch_size = learning_batch_size
+        rollout_buffer_scale = max(2.0, rollout_buffer_scale)
+        self.rollout_buffer_size = math.ceil(rollout_buffer_scale * num_rollout_envs) + num_evaluate_envs
+
+        self.min_replay_size = min_replay_size or learning_batch_size
+        self.max_replay_size = max_replay_size or learning_batch_size
+        self.max_replay_size = max(learning_batch_size, self.max_replay_size)
+        self.replay_period = replay_period or learning_batch_size
+        self.replay_epochs = replay_epochs or 1
+        self.replay_memmap = replay_memmap or (self.max_replay_size >= 5 * self.train_batch_size)
+        self.replay_memmap_path = replay_memmap_path
+
         self.learning_rate = learning_rate
         self._logger = brl_logger
         self._log_dir = log_dir or './runs'
@@ -126,7 +158,7 @@ class BrlRunner:
         mp.set_start_method('spawn', force=True)
 
         # Components (created on start)
-        self._replay_buffer: Optional[SharedIPCBuffer] = None
+        self._replay_buffer: Optional[RolloutBuffer] = None
         self._weight_server: Optional[SharedModelWeights] = None
 
         self._inference_pool: Optional[InferenceWorkerPool] = None
@@ -199,20 +231,27 @@ class BrlRunner:
 
         self._weight_server = SharedModelWeights(self.agent.model)
         sample_recipe = dummy_run(self.env_creator, self.agent)
-        self._replay_buffer = SharedIPCBuffer(
+        self._replay_buffer = RolloutBuffer(
             sample_recipe,
             self.rollout_buffer_size,
             self.sequence_length,
+            self.sequence_overlap,
         )
         # Rollout Worker
         self._learner_worker = LearnerWorker(
-            self.agent,
-            self._weight_server,
-            self._replay_buffer,
-            self.train_batch_size,
-            self._shutdown_event,
+            agent=self.agent,
+            weight_server=self._weight_server,
+            rollout_buffer=self._replay_buffer,
+            train_batch_size=self.train_batch_size,
+            min_replay_size=self.min_replay_size,
+            max_replay_size=self.max_replay_size,
+            replay_period=self.replay_period,
+            replay_epochs=self.replay_epochs,
             learning_rate=self.learning_rate,
             report_queue=self._report_queue,
+            memmap=self.replay_memmap,
+            memmap_path=self.replay_memmap_path,
+            shutdown_event=self._shutdown_event,
         )
         self._inference_pool = InferenceWorkerPool(
             self.num_actors,

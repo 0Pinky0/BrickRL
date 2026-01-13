@@ -125,7 +125,7 @@ class MAPPOAgent(BRLAgent):
     def forward_inference(self, batch: TensorDict, **kwargs) -> dict[str, torch.Tensor]:
         logits = self._policy_logits(batch)
         action_dist = Categorical(logits=logits)
-        actions = self.sample_actions_maybe_greedy(batch, action_dist)
+        actions = self.sample_actions_from_dist(batch, action_dist)
         log_probs = action_dist.log_prob(actions)
         return {
             'action': actions,

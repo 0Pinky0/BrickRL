@@ -6,7 +6,7 @@ import torch
 from torch import multiprocessing as mp
 
 from .worker_base import Worker
-from ..components import SharedIPCBuffer, SharedModelWeights, LearnerReplayBuffer
+from ..components import RolloutBuffer, SharedModelWeights, ReplayBuffer
 from ...agent import BRLAgent
 
 
@@ -20,35 +20,43 @@ class LearnerWorker(Worker):
             self,
             agent: BRLAgent,
             weight_server: SharedModelWeights,
-            rollout_buffer: SharedIPCBuffer,
+            rollout_buffer: RolloutBuffer,
             train_batch_size: int,
             shutdown_event: Type[mp.Event],
             learning_rate: float,
-            reset_buffer_after_learn: bool = True,
+            min_replay_size: int,
+            max_replay_size: int,
+            replay_period: int,
+            replay_epochs: int,
+            memmap: bool,
+            memmap_path: str = None,
             report_queue: Optional[mp.Queue] = None,
     ):
         super().__init__(f'LearnerWorker', shutdown_event, report_queue)
         self.agent = agent
         self.device = self.agent.device
-        self._shared_weights = weight_server
-        self._shared_buffer = rollout_buffer
-        self._train_batch_size = train_batch_size
-        self.max_replay_size = train_batch_size
-        self.min_replay_size = train_batch_size
-        self.reset_buffer_after_learn = reset_buffer_after_learn
+        self.weight_server = weight_server
+        self.rollout_buffer = rollout_buffer
+        self.train_batch_size = train_batch_size
+        self.min_replay_size = min_replay_size
+        self.max_replay_size = max_replay_size
+        self.replay_period = replay_period
+        self.replay_epochs = replay_epochs
 
-        self._local_buffer = LearnerReplayBuffer(
+        self._local_buffer = ReplayBuffer(
             data_spec=rollout_buffer.buffer[0, 0],
             capacity=self.max_replay_size,
-            sequence_length=self._shared_buffer.sequence_length,
+            sequence_length=self.rollout_buffer.sequence_length,
             device=self.device,
+            memmap=memmap,
+            memmap_path=memmap_path,
         )
         # TODO: Maybe compile?
 
         self._optimizer = torch.optim.Adam(self.agent.model.parameters(), lr=learning_rate)
 
     def _on_start(self):
-        self._shared_weights.load_weights(self.agent.model)
+        self.weight_server.load_weights(self.agent.model)
 
     def _on_shutdown(self):
         pass
@@ -78,27 +86,26 @@ class LearnerWorker(Worker):
 
     def _on_work(self):
         # Request available trajectory
-        processed_traj = [self._shared_buffer.fetch_available_trajectory()]
-        while len(processed_traj) < self.max_replay_size - len(self._local_buffer):
+        processed_traj = [self.rollout_buffer.fetch_available_trajectory()]
+        while len(processed_traj) < self.replay_period:
             try:
-                request_traj = self._shared_buffer.fetch_available_trajectory(block=False)
+                request_traj = self.rollout_buffer.fetch_available_trajectory(block=False)
             except queue.Empty:
                 break
             processed_traj.append(request_traj)
         traj_indices = torch.tensor(processed_traj, dtype=torch.long)
-        new_batch = self._shared_buffer.get_trajectories(traj_indices).to(self.device, non_blocking=True)
-        self._local_buffer.insert(new_batch)
-        self._shared_buffer.release_trajectories(traj_indices)
+        batches_to_insert = self.rollout_buffer.get_trajectories(traj_indices)
+        if not self._local_buffer._memmap:
+            batches_to_insert = batches_to_insert.to(self.device, non_blocking=True)
+        self._local_buffer.insert(batches_to_insert)
+        self.rollout_buffer.release_trajectories(traj_indices)
 
         if len(self._local_buffer) >= self.min_replay_size:
-            # train_batch = self._local_buffer.sample(self._train_batch_size)
-            train_batch = self._local_buffer._buffer[:]
-            loss, metrics = self._learn_step(train_batch)
-            self._upload_weights()
-            self._report_metrics(metrics)
-            if self.reset_buffer_after_learn:
-                self._local_buffer.reset()
-
+            for epoch in range(self.replay_epochs):
+                train_batch = self._local_buffer.sample(self.train_batch_size)
+                loss, metrics = self._learn_step(train_batch)
+                self._upload_weights()
+                self._report_metrics(metrics)
 
     def _upload_weights(self):
-        self._shared_weights.update_weights(self.agent.model)
+        self.weight_server.update_weights(self.agent.model)

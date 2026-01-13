@@ -1,6 +1,6 @@
 from abc import abstractmethod, ABC
 from functools import wraps
-from typing import Iterable
+from typing import Iterable, Optional
 
 import torch
 from tensordict import TensorDict
@@ -13,6 +13,11 @@ class BRLAgent(ABC, nn.Module):
 
     An agent handles several torch modules, compatible with InferenceWorkers
     An agent may be stateful (for example, rnn states)
+    
+    RNN State Support:
+    - Agents can define `default_rnn_state` property for initial hidden states
+    - `forward_inference` can return a "next_state" field in output dict
+    - The "next_state" dict will be stored and passed as input in next step
     """
 
     def __init__(
@@ -46,8 +51,30 @@ class BRLAgent(ABC, nn.Module):
     def get_non_inference_attributes() -> Iterable[str]:
         return ()
 
+    @property
+    def default_rnn_state(self) -> Optional[dict[str, torch.Tensor]]:
+        """
+        Default RNN hidden state for new trajectories.
+        
+        Override this property in subclasses to provide initial RNN states.
+        Return None for non-recurrent agents.
+        
+        Returns:
+            Dict mapping state names to tensors with shape [hidden_dim, ...],
+            or None if agent is not recurrent.
+            
+        Example:
+            @property
+            def default_rnn_state(self):
+                return {
+                    'lstm_h': torch.zeros(self.hidden_size),
+                    'lstm_c': torch.zeros(self.hidden_size),
+                }
+        """
+        return None
+
     @staticmethod
-    def sample_actions_maybe_greedy(
+    def sample_actions_from_dist(
             batch: TensorDict,
             action_dist: torch.distributions.Distribution,
     ) -> torch.Tensor:
@@ -59,14 +86,54 @@ class BRLAgent(ABC, nn.Module):
 
     @abstractmethod
     def forward_inference(self, batch: TensorDict, **kwargs) -> dict[str, torch.Tensor]:
+        """
+        Forward pass for inference/rollout.
+        
+        Args:
+            batch: TensorDict containing observations and optionally RNN states
+                   RNN states are stored under "rnn_state/<state_name>" keys
+                   
+        Returns:
+            Dict containing at minimum "action" key, and optionally:
+            - 'log_prob': action log probabilities
+            - 'value': state value estimates
+            - 'next_state': dict of next RNN states (for recurrent agents)
+            
+        Example for recurrent agent:
+            def forward_inference(self, batch):
+                obs = batch["observation"]
+                h = batch.get("rnn_state/lstm_h", self.default_rnn_state["lstm_h"])
+                c = batch.get("rnn_state/lstm_c", self.default_rnn_state["lstm_c"])
+                
+                action, (new_h, new_c) = self.model(obs, (h, c))
+                
+                return {
+                    "action": action,
+                    "next_state": {"lstm_h": new_h, "lstm_c": new_c}
+                }
+        """
         pass
 
     @abstractmethod
     def forward_train(self, batch: TensorDict, **kwargs) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+        """
+        Forward pass for training.
+        
+        For recurrent agents with burn-in, the batch may contain:
+        - "burn_in": TensorDict with burn-in segment (run to warm up hidden states)
+        - "train": TensorDict with training segment
+        - Or a flat trajectory if burn-in is handled separately
+        
+        Args:
+            batch: TensorDict containing training data
+            
+        Returns:
+            Tuple of (loss, metrics_dict)
+        """
         pass
 
     def __init_subclass__(cls, **kwargs):
-        """自动给子类的关键接口套上 TensorDict 输出包装，减少样板代码."""
+        """Convert agent outputs to tensordict automatically."""
         super().__init_subclass__(**kwargs)
         for name in ('forward_inference',):
             fn = getattr(cls, name, None)

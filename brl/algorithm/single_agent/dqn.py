@@ -101,7 +101,7 @@ class DQNAgent(BRLAgent):
         epsilons = self.get_epsilons(batch)
         q_values = self.get_q_values(batch)
         action_dist = self.get_dist_from_q_values(q_values, epsilons)
-        actions = self.sample_actions_maybe_greedy(batch, action_dist)
+        actions = self.sample_actions_from_dist(batch, action_dist)
         return {
             'action': actions,
         }

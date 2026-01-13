@@ -1,10 +1,38 @@
 import torch
+from torch import nn
 from torch.distributions import Categorical
 from tensordict import TensorDict
 
 from brl.agent.agent_base import BRLAgent
-from brl.agent.modules.ppo_model import PPOModel
+from brl.agent.modules.heads import DiscretePolicyHead
+from brl.agent.modules.templates import SimbaEncoder
 from brl.agent.utils import value_transform, value_inv_transform, masked_mean, masked_reduce, lambda_returns
+
+
+class PPOModel(nn.Module):
+    """Shared encoder with separate policy and value heads for PPO."""
+
+    def __init__(
+            self,
+            input_dim: int,
+            action_dim: int,
+            hidden_dim: int = 128,
+            block_num: int = 2,
+    ):
+        super().__init__()
+        self.policy_encoder = SimbaEncoder(
+            input_dim, hidden_dim, block_num, tail_layer_norm=True
+        )
+        self.value_encoder = SimbaEncoder(
+            input_dim, hidden_dim, block_num, tail_layer_norm=True
+        )
+        self.policy_head = DiscretePolicyHead(hidden_dim, action_dim)
+        self.value_head = nn.Linear(hidden_dim, 1)
+
+    def forward(self, obs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        logits = self.policy_head(self.policy_encoder(obs))
+        value = self.value_head(self.value_encoder(obs)).squeeze(-1)
+        return logits, value
 
 
 class PPOAgent(BRLAgent):
@@ -56,7 +84,7 @@ class PPOAgent(BRLAgent):
     def forward_inference(self, batch: TensorDict, **kwargs) -> dict[str, torch.Tensor]:
         logits, value = self._policy_value(batch)
         action_dist = Categorical(logits=logits)
-        actions = self.sample_actions_maybe_greedy(batch, action_dist)
+        actions = self.sample_actions_from_dist(batch, action_dist)
         log_probs = action_dist.log_prob(actions)
         return {
             'action': actions,
@@ -150,5 +178,3 @@ class PPOAgent(BRLAgent):
             'valid_ratio': valid_ratio,
             'clip_ratio': clip_ratio,
         }
-
-

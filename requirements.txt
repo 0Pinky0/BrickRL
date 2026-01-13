@@ -2,6 +2,4 @@ torch
 tensordict
 gymnasium
 pysc2
-smacv2
 tensorboard
-wandb

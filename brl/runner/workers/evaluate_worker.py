@@ -4,14 +4,14 @@ import gymnasium as gym
 import torch.multiprocessing as mp
 
 from .worker_base import Worker, WorkerPool
-from ..components.replay_buffer import SharedIPCBuffer
+from ..components.replay_buffer import RolloutBuffer
 
 
 class EvaluatorWorker(Worker):
     def __init__(
             self,
             env_creator: Callable[[], gym.Env],
-            replay_buffer: SharedIPCBuffer,
+            replay_buffer: RolloutBuffer,
             shutdown_event: Type[mp.Event],
             report_queue: Optional[mp.Queue] = None,
             env_kwargs: Optional[dict] = None,
@@ -91,7 +91,7 @@ class EvaluatorWorkerPool(WorkerPool):
             self,
             num_workers: int,
             env_creator: Callable[[], gym.Env],
-            replay_buffer: SharedIPCBuffer,
+            replay_buffer: RolloutBuffer,
             report_queue: Optional[mp.Queue] = None,
             env_kwargs: Optional[dict] = None,
     ):
