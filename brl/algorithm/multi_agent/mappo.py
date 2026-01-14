@@ -76,7 +76,6 @@ class MAPPOAgent(BRLAgent):
             input_dim: int,
             state_dim: int,
             action_dim: int,
-            device: torch.device,
             gamma: float = 0.99,
             gae_lambda: float = 0.95,
             clip_ratio: float = 0.2,
@@ -92,7 +91,7 @@ class MAPPOAgent(BRLAgent):
             state_dim,
             action_dim,
         )
-        super().__init__(model, device)
+        super().__init__(model)
         self.gamma = gamma
         self.gae_lambda = gae_lambda
         self.clip_ratio = clip_ratio
@@ -219,7 +218,7 @@ class MAPPOAgent(BRLAgent):
             'loss/loss': loss,
             'loss/policy_loss': policy_loss.detach(),
             'loss/value_loss': value_loss.detach(),
-            'stats/entropy': entropy_loss.detach(),
+            'loss/entropy': entropy_loss.detach(),
             'stats/value_mean': masked_reduce(curr_values.detach(), batch_valids).mean(),
             'stats/adv_mean': adv_mean,
             'stats/adv_std': adv_std,

@@ -4,3 +4,4 @@ from .replay_buffer import (
     ReplayBuffer,
 )
 from .weight_server import *
+from .shared_metrics import SharedMetrics

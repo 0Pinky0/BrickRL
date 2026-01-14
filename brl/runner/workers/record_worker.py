@@ -7,6 +7,7 @@ import numpy as np
 import torch.multiprocessing as mp
 from torch.utils.tensorboard import SummaryWriter
 
+from ..components import SharedMetrics
 from .worker_base import Worker
 
 
@@ -16,15 +17,14 @@ class RecordWorker(Worker):
             report_queue: mp.Queue,
             shutdown_event: mp.Event,
             log_dir: str,
-            query_queue: Optional[mp.Queue] = None,
+            shared_metrics: Optional[SharedMetrics] = None,
             log_interval_seconds: float = 2.5,
             smooth_window: int = 100,
     ):
-        super().__init__('RecordWorker', shutdown_event, report_queue)
+        super().__init__('RecordWorker', shutdown_event, report_queue, shared_metrics)
         self.log_dir = log_dir
         self.log_interval = log_interval_seconds
         self.smooth_window = smooth_window
-        self.query_queue = query_queue
 
         # Local aggregation buffer
         self.metrics_buffer = {}
@@ -54,42 +54,11 @@ class RecordWorker(Worker):
         except Exception as e:
             self.logger.error(f'[{self._worker_name}] Error processing message: {e}')
 
-        # Process queries
-        if self.query_queue is not None:
-            try:
-                while True:
-                    query_payload = self.query_queue.get_nowait()
-                    self._process_query(query_payload)
-            except queue.Empty:
-                pass
-            except Exception as e:
-                self.logger.error(f'[{self._worker_name}] Error processing query: {e}')
-
-    def _process_query(self, payload):
-        key, response_queue = payload
-        value = None
-        
-        # Check step tracker first
-        if key in self.global_step_tracker:
-            value = self.global_step_tracker[key]
-        # Then check metrics buffer
-        elif key in self.metrics_buffer:
-            entry = self.metrics_buffer[key]
-            if entry['agg'] == 'none':
-                # Return latest value for non-aggregated metrics
-                if entry['values']:
-                    value = entry['values'][-1]
-            elif entry['values']:
-                # Return smoothed value for aggregated metrics
-                value = np.mean(entry['values'])
-        
-        try:
-            response_queue.put(value)
-        except Exception:
-            pass
-
     def _process_report(self, data):
         key, value, agg_method, step_type = data
+
+        if self.shared_metrics:
+            self.shared_metrics.update(key, value)
 
         if agg_method == 'none':
             cur_step = self.global_step_tracker.get(step_type, 0)
@@ -122,7 +91,11 @@ class RecordWorker(Worker):
     def _process_step(self, data):
         step_count, step_type = data
         cur_step = self.global_step_tracker.get(step_type, 0)
-        self.global_step_tracker[step_type] = cur_step + step_count
+        new_step = cur_step + step_count
+        self.global_step_tracker[step_type] = new_step
+        
+        if self.shared_metrics:
+            self.shared_metrics.update(step_type, new_step)
 
     def _process_message(self, payload: dict):
         method = payload['method']

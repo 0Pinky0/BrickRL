@@ -34,7 +34,6 @@ class DQNAgent(BRLAgent):
     def __init__(
             self,
             model: nn.Module,
-            device: torch.device,
             worker_num: int,
             gamma: float = 0.99,
             lambda_: float = 0.8,
@@ -46,7 +45,7 @@ class DQNAgent(BRLAgent):
             epsilon_min: float = 0.01,
             epsilon_decay: float = 0.995,
     ):
-        super().__init__(model, device)
+        super().__init__(model)
         self.gamma = gamma
         self.lambda_ = lambda_
         self.use_target_network = use_target_network

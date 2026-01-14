@@ -22,7 +22,6 @@ if __name__ == '__main__':
     # Agent
     dqn_agent = DQNAgent(
         model=DQNModel(4, 2, 128),
-        device=device,
         worker_num=worker_num,
     )
     runner = BrlRunner(
@@ -39,8 +38,7 @@ if __name__ == '__main__':
         log_dir=cur_dir,
         experiment_name='cartpole-dqn',
         max_step_to_stop=100_000,
-        max_return_to_stop=200.0,
+        # max_return_to_stop=200.0,
         checkpoint_save_interval=10_000,
-        stop_window=3, # Require 2 consecutive checks
     )
     runner.run()

@@ -13,7 +13,7 @@ import torch.multiprocessing as mp
 from gymnasium import Env
 from tensordict import TensorDict
 
-from .components import RolloutBuffer, SharedModelWeights
+from .components import RolloutBuffer, SharedModelWeights, SharedMetrics
 from .utils import logger as brl_logger
 from .workers import InferenceWorkerPool, RolloutWorkerPool, LearnerWorker, RecordWorker
 from .workers.evaluate_worker import EvaluatorWorkerPool
@@ -153,6 +153,7 @@ class BrlRunner:
         # Components (created on start)
         self._replay_buffer: Optional[RolloutBuffer] = None
         self._weight_server: Optional[SharedModelWeights] = None
+        self._shared_metrics: Optional[SharedMetrics] = None
 
         self._inference_pool: Optional[InferenceWorkerPool] = None
         self._rollout_pool: Optional[RolloutWorkerPool] = None
@@ -161,7 +162,6 @@ class BrlRunner:
         self._record_worker: Optional[RecordWorker] = None
         self._shutdown_event: Optional[mp.Event] = None
         self._report_queue: Optional[mp.Queue] = None
-        self._query_queue: Optional[mp.Queue] = None
 
         self._mp_manager = mp.Manager()
         self.response_queue = self._mp_manager.Queue(-1)
@@ -171,15 +171,10 @@ class BrlRunner:
         self._start_time = None
 
     def _query_metric(self, key: str, timeout: float = 1.0) -> Optional[float | int]:
-        """Query a metric from RecordWorker (main process version)."""
-        if self._query_queue is None:
+        """Query a metric from SharedMetrics (main process version)."""
+        if self._shared_metrics is None:
             return None
-
-        try:
-            self._query_queue.put((key, self.response_queue))
-            return self.response_queue.get(timeout=timeout)
-        except Exception:
-            return None
+        return self._shared_metrics.get(key)
 
     def _check_stop_conditions(self) -> bool:
         """Check if training stop conditions are met."""
@@ -270,9 +265,9 @@ class BrlRunner:
         # Create shutdown event
         self._shutdown_event = mp.Event()
         self._report_queue = mp.Queue(maxsize=10000)
-        self._query_queue = mp.Queue()
 
         self._weight_server = SharedModelWeights(self.agent.model)
+        self._shared_metrics = SharedMetrics()
         sample_recipe = dummy_run(self.env_creator, self.agent)
         self._replay_buffer = RolloutBuffer(
             sample_recipe,
@@ -292,12 +287,12 @@ class BrlRunner:
             replay_epochs=self.replay_epochs,
             learning_rate=self.learning_rate,
             report_queue=self._report_queue,
-            query_queue=self._query_queue,
             memmap=self.replay_memmap,
             memmap_path=self.replay_memmap_path,
             shutdown_event=self._shutdown_event,
             log_dir=f'{self._log_dir}/{self.experiment_name}',
             checkpoint_save_interval=self.checkpoint_save_interval,
+            shared_metrics=self._shared_metrics,
         )
         self._inference_pool = InferenceWorkerPool(
             self.num_actors,
@@ -306,27 +301,27 @@ class BrlRunner:
             self._replay_buffer,
             self.infer_batch_size,
             report_queue=self._report_queue,
-            query_queue=self._query_queue,
+            shared_metrics=self._shared_metrics,
         )
         self._rollout_pool = RolloutWorkerPool(
             self.num_rollout_envs,
             self.env_creator,
             self._replay_buffer,
             report_queue=self._report_queue,
-            query_queue=self._query_queue,
+            shared_metrics=self._shared_metrics,
         )
         self._evaluate_pool = EvaluatorWorkerPool(
             self.num_evaluate_envs,
             self.env_creator,
             self._replay_buffer,
             report_queue=self._report_queue,
-            query_queue=self._query_queue,
+            shared_metrics=self._shared_metrics,
         )
         self._record_worker = RecordWorker(
             report_queue=self._report_queue,
             shutdown_event=self._shutdown_event,
             log_dir=f'{self._log_dir}/{self.experiment_name}',
-            query_queue=self._query_queue,
+            shared_metrics=self._shared_metrics,
         )
 
         self._rollout_pool.start()

@@ -3,7 +3,7 @@ from pathlib import Path
 
 import torch
 
-from brl.algorithm.multi_agent.mappo_agent import MAPPOAgent
+from brl.algorithm import QMixAgent
 from brl.runner import BrlRunner
 from examples.envs.smacv1 import SMACv1
 
@@ -27,11 +27,10 @@ if __name__ == '__main__':
     dummy_env.close()
     del dummy_env
     # Agent
-    ppo_agent = MAPPOAgent(
+    ppo_agent = QMixAgent(
         input_dim=obs_size,
         state_dim=state_size,
         action_dim=n_actions,
-        device=device,
     )
     # runner = BrlRunner(
     #     env_creator,

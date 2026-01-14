@@ -21,7 +21,6 @@ if __name__ == '__main__':
     # Agent
     ppo_agent = PPOAgent(
         model=PPOModel(4, 2, 128),
-        device=device,
     )
     runner = BrlRunner(
         env_creator,

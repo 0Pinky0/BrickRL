@@ -7,6 +7,7 @@ import torch
 import torch.multiprocessing as mp
 
 from ..utils import logger as brl_logger
+from ..components import SharedMetrics
 
 
 class Worker:
@@ -30,14 +31,14 @@ class Worker:
             worker_name: str,
             shutdown_event: Type[mp.Event],
             report_queue: Optional[mp.Queue] = None,
-            query_queue: Optional[mp.Queue] = None,
+            shared_metrics: Optional[SharedMetrics] = None,
     ):
         torch.set_num_threads(1)
         torch.multiprocessing.set_sharing_strategy('file_system')
         self.worker_id = self.WorkerIdCounter.get_next_id(worker_name)
         self.shutdown_event = shutdown_event
         self.report_queue = report_queue
-        self.query_queue = query_queue
+        self.shared_metrics = shared_metrics
 
         self.logger = brl_logger
         self._worker_name = f'{worker_name}-{self.worker_id}'
@@ -48,24 +49,19 @@ class Worker:
 
     def query_metric(self, key: str, timeout: float = 1.0) -> Optional[float | int]:
         """
-        Query a metric from RecordWorker.
+        Query a metric from SharedMetrics.
         
         Args:
             key: Metric key to query (e.g. 'train_step', 'Rollout/episode_return')
-            timeout: Timeout in seconds
+            timeout: Ignored, kept for compatibility
             
         Returns:
-            Metric value or None if failed/timed out
+            Metric value or None if shared_metrics is not available
         """
-        if self.query_queue is None:
+        if self.shared_metrics is None:
             return None
             
-        response_queue = mp.Manager().Queue(-1)
-        try:
-            self.query_queue.put((key, response_queue))
-            return response_queue.get(timeout=timeout)
-        except Exception:
-            return None
+        return self.shared_metrics.get(key)
 
     def allocate_resource(self, niceness: int, bind_cpu: int):
         if bind_cpu:
@@ -224,9 +220,11 @@ class WorkerPool:
     def __init__(
             self,
             num_workers: int,
+            shared_metrics: Optional[SharedMetrics] = None,
             **worker_kwargs,
     ):
         self.num_workers = num_workers
+        self.shared_metrics = shared_metrics
 
         self._shutdown_event = mp.Event()
 
@@ -235,6 +233,7 @@ class WorkerPool:
         for i in range(self.num_workers):
             worker = self.worker_cls(
                 shutdown_event=self._shutdown_event,
+                shared_metrics=shared_metrics,
                 **worker_kwargs,
             )
             self._workers.append(worker)

@@ -45,7 +45,6 @@ class PPOAgent(BRLAgent):
     def __init__(
             self,
             model: PPOModel,
-            device: torch.device,
             gamma: float = 0.99,
             gae_lambda: float = 0.95,
             clip_ratio: float = 0.2,
@@ -57,7 +56,7 @@ class PPOAgent(BRLAgent):
             dual_clip_ratio: float = 3.0,
             use_value_transform: bool = True,
     ):
-        super().__init__(model, device)
+        super().__init__(model)
         self.gamma = gamma
         self.gae_lambda = gae_lambda
         self.clip_ratio = clip_ratio

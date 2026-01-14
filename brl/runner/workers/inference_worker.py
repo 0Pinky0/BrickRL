@@ -13,7 +13,7 @@ import torch
 import torch.multiprocessing as mp
 
 from .worker_base import Worker, WorkerPool
-from ..components import RolloutBuffer, SharedModelWeights
+from ..components import RolloutBuffer, SharedModelWeights, SharedMetrics
 from ...agent import BRLAgent
 
 
@@ -38,16 +38,15 @@ class InferenceWorker(Worker):
             inference_batch_size: int,
             shutdown_event: Type[mp.Event],
             report_queue: Optional[mp.Queue] = None,
-            query_queue: Optional[mp.Queue] = None,
+            shared_metrics: Optional[SharedMetrics] = None,
             # Dynamic batching parameters
             max_wait_time: float = 0.025,  # 25ms max wait for batch collection
             min_batch_ratio: float = 0.33,  # Process when batch >= 33% of max size
     ):
-        super().__init__('InferenceWorker', shutdown_event, report_queue, query_queue)
+        super().__init__('InferenceWorker', shutdown_event, report_queue, shared_metrics)
         self.agent = agent
         self._shared_weights = shared_weights
         self._replay_buffer = replay_buffer
-        self.device = self.agent.device
 
         self.inference_batch_size = inference_batch_size
         self.max_wait_time = max_wait_time
@@ -56,12 +55,19 @@ class InferenceWorker(Worker):
         self._local_weight_version = -1
         self._batches_processed = 0
 
+    @property
+    def device(self):
+        return self.agent.device
+
     def _on_start(self):
         # Initialize model
         for p in self.agent.model.parameters():
             p.requires_grad = False  # we don't train anything here
         self.agent.model.eval()
 
+        num_gpus = torch.cuda.device_count()
+        desired_device = torch.device(f'cuda:{self.worker_id % num_gpus}' if num_gpus > 0 else 'cpu')
+        self.agent.to(device=desired_device)
         # Initial weight sync
         self._sync_weights()
 
@@ -152,7 +158,7 @@ class InferenceWorkerPool(WorkerPool):
             replay_buffer: RolloutBuffer,
             inference_batch_size: int,
             report_queue: Optional[mp.Queue] = None,
-            query_queue: Optional[mp.Queue] = None,
+            shared_metrics: Optional[SharedMetrics] = None,
             # Dynamic batching parameters
             max_wait_time: float = 0.025,
             min_batch_ratio: float = 0.33,
@@ -165,7 +171,7 @@ class InferenceWorkerPool(WorkerPool):
             replay_buffer=replay_buffer,
             inference_batch_size=inference_batch_size,
             report_queue=report_queue,
-            query_queue=query_queue,
+            shared_metrics=shared_metrics,
             max_wait_time=max_wait_time,
             min_batch_ratio=min_batch_ratio,
         )

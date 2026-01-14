@@ -45,7 +45,6 @@ class R2D2Agent(BRLAgent):
             self,
             input_dim: int,
             action_dim: int,
-            device: torch.device,
             burn_in_length: int,
             worker_num: int,
             hidden_dim: int = 128,
@@ -67,7 +66,7 @@ class R2D2Agent(BRLAgent):
                           block_num,
                           dueling)
         self.rnn_state_dim = hidden_dim
-        super().__init__(model, device)
+        super().__init__(model)
         self.gamma = gamma
         self.lambda_ = lambda_
         self.use_target_network = use_target_network

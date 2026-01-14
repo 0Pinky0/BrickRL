@@ -5,6 +5,7 @@ import torch.multiprocessing as mp
 
 from .worker_base import Worker, WorkerPool
 from ..components.replay_buffer import RolloutBuffer
+from ..components import SharedMetrics
 
 
 class EvaluatorWorker(Worker):
@@ -14,10 +15,10 @@ class EvaluatorWorker(Worker):
             replay_buffer: RolloutBuffer,
             shutdown_event: Type[mp.Event],
             report_queue: Optional[mp.Queue] = None,
-            query_queue: Optional[mp.Queue] = None,
+            shared_metrics: Optional[SharedMetrics] = None,
             env_kwargs: Optional[dict] = None,
     ):
-        super().__init__('EvaluateWorker', shutdown_event, report_queue, query_queue)
+        super().__init__('EvaluateWorker', shutdown_event, report_queue, shared_metrics)
         self._env_kwargs = {}
         if isinstance(env_kwargs, dict):
             self._env_kwargs.update(env_kwargs)
@@ -94,7 +95,7 @@ class EvaluatorWorkerPool(WorkerPool):
             env_creator: Callable[[], gym.Env],
             replay_buffer: RolloutBuffer,
             report_queue: Optional[mp.Queue] = None,
-            query_queue: Optional[mp.Queue] = None,
+            shared_metrics: Optional[SharedMetrics] = None,
             env_kwargs: Optional[dict] = None,
     ):
         self._shutdown_event = mp.Event()
@@ -103,6 +104,6 @@ class EvaluatorWorkerPool(WorkerPool):
             env_creator=env_creator,
             replay_buffer=replay_buffer,
             report_queue=report_queue,
-            query_queue=query_queue,
+            shared_metrics=shared_metrics,
             env_kwargs=env_kwargs,
         )

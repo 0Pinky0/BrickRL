@@ -6,7 +6,7 @@ import torch
 from torch import multiprocessing as mp
 
 from .worker_base import Worker
-from ..components import RolloutBuffer, SharedModelWeights, ReplayBuffer
+from ..components import RolloutBuffer, SharedModelWeights, ReplayBuffer, SharedMetrics
 from ...agent import BRLAgent
 
 
@@ -30,14 +30,13 @@ class LearnerWorker(Worker):
             replay_epochs: int,
             memmap: bool,
             memmap_path: str = None,
+            shared_metrics: Optional[SharedMetrics] = None,
             report_queue: Optional[mp.Queue] = None,
-            query_queue: Optional[mp.Queue] = None,
             log_dir: str = None,
             checkpoint_save_interval: int = 0,
     ):
-        super().__init__(f'LearnerWorker', shutdown_event, report_queue, query_queue)
+        super().__init__(f'LearnerWorker', shutdown_event, report_queue, shared_metrics)
         self.agent = agent
-        self.device = self.agent.device
         self.weight_server = weight_server
         self.rollout_buffer = rollout_buffer
         self.train_batch_size = train_batch_size
@@ -45,7 +44,11 @@ class LearnerWorker(Worker):
         self.max_replay_size = max_replay_size
         self.replay_period = replay_period
         self.replay_epochs = replay_epochs
-        
+        self.learning_rate = learning_rate
+
+        self.memmap = memmap
+        self.memmap_path = memmap_path
+
         self.log_dir = log_dir
         self.save_interval = checkpoint_save_interval
         self.last_save_env_step = 0
@@ -53,20 +56,30 @@ class LearnerWorker(Worker):
 
         self.collected = 0
 
+        self._local_buffer: Optional[ReplayBuffer] = None
+        self._optimizer: Optional[torch.optim.Optimizer] = None
+
+    @property
+    def device(self):
+        return self.agent.device
+
+    def _on_start(self):
+        # TODO: Maybe compile?
+        num_gpus = torch.cuda.device_count()
+        desired_device = torch.device(f'cuda:{self.worker_id % num_gpus}' if num_gpus > 0 else 'cpu')
+        self.agent.to(device=desired_device)
+        self.weight_server.load_weights(self.agent.model)
+
         self._local_buffer = ReplayBuffer(
-            data_spec=rollout_buffer.buffer[0, 0],
+            data_spec=self.rollout_buffer.buffer[0, 0],
             capacity=self.max_replay_size,
             sequence_length=self.rollout_buffer.sequence_length,
             device=self.device,
-            memmap=memmap,
-            memmap_path=memmap_path,
+            memmap=self.memmap,
+            memmap_path=self.memmap_path,
         )
-        # TODO: Maybe compile?
+        self._optimizer = torch.optim.Adam(self.agent.model.parameters(), lr=self.learning_rate)
 
-        self._optimizer = torch.optim.Adam(self.agent.model.parameters(), lr=learning_rate)
-
-    def _on_start(self):
-        self.weight_server.load_weights(self.agent.model)
         self.collected = 0
 
     def _on_shutdown(self):
@@ -98,10 +111,10 @@ class LearnerWorker(Worker):
     def _save_checkpoint(self, env_step: int):
         if self.log_dir is None:
             return
-            
+
         import os
         path = os.path.join(self.log_dir, f'ckpt_envstep_{env_step}.pt')
-        
+
         checkpoint = {
             'model_state_dict': self.agent.model.state_dict(),
             'optimizer_state_dict': self._optimizer.state_dict(),
@@ -117,11 +130,11 @@ class LearnerWorker(Worker):
     def _check_and_save(self):
         should_save = False
         current_env_step = 0
-        
-        # Query current env_step from RecordWorker
+
+        # Query current env_step
         val = self.query_metric('env_step')
         current_env_step = int(val) if val is not None else 0
-        
+
         if self.save_interval == 0:
             # Default: every 100 train steps
             if self.train_step > 0 and self.train_step % 100 == 0:
@@ -131,7 +144,7 @@ class LearnerWorker(Worker):
             if current_env_step - self.last_save_env_step >= self.save_interval:
                 should_save = True
                 self.last_save_env_step = current_env_step
-        
+
         if should_save:
             self._save_checkpoint(current_env_step)
 

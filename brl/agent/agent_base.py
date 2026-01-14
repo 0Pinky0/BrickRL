@@ -23,12 +23,10 @@ class BRLAgent(ABC, nn.Module):
     def __init__(
             self,
             model: nn.Module,
-            device: torch.device,
             inference_only: bool = False,
     ):
         super().__init__()
-        self.model = model.to(device)
-        self.device = device
+        self.model = model
         if inference_only:
             for attr in self.get_non_inference_attributes():
                 parts = attr.split(".")
@@ -46,6 +44,15 @@ class BRLAgent(ABC, nn.Module):
                 # Delete, if target is valid.
                 if target_obj is not None:
                     delattr(self, target_name)
+
+    @property
+    def device(self):
+        # 尝试获取第一个参数的设备
+        try:
+            return next(self.model.parameters()).device
+        except StopIteration:
+            # 如果模型没有参数，默认返回 cpu
+            return torch.device('cpu')
 
     @staticmethod
     def get_non_inference_attributes() -> Iterable[str]:
@@ -146,7 +153,6 @@ class BRLAgent(ABC, nn.Module):
             fn = getattr(cls, name, None)
             if fn is None or getattr(fn, '_wrapped', False):
                 continue
-            # wrapped = cls._to_tensordict(fn)
             wrapped = torch.enable_grad()(fn)
             wrapped._wrapped = True
             setattr(cls, name, wrapped)

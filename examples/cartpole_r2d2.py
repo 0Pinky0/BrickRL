@@ -24,7 +24,6 @@ if __name__ == '__main__':
     dqn_agent = R2D2Agent(
         4,
         2,
-        device=device,
         worker_num=worker_num,
         burn_in_length=burn_in_length,
     )
