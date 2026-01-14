@@ -43,6 +43,8 @@ class LearnerWorker(Worker):
         self.replay_period = replay_period
         self.replay_epochs = replay_epochs
 
+        self.collected = 0
+
         self._local_buffer = ReplayBuffer(
             data_spec=rollout_buffer.buffer[0, 0],
             capacity=self.max_replay_size,
@@ -57,6 +59,7 @@ class LearnerWorker(Worker):
 
     def _on_start(self):
         self.weight_server.load_weights(self.agent.model)
+        self.collected = 0
 
     def _on_shutdown(self):
         pass
@@ -87,7 +90,7 @@ class LearnerWorker(Worker):
     def _on_work(self):
         # Request available trajectory
         processed_traj = [self.rollout_buffer.fetch_available_trajectory()]
-        while len(processed_traj) < self.replay_period:
+        while len(processed_traj) < self.replay_period - self.collected:
             try:
                 request_traj = self.rollout_buffer.fetch_available_trajectory(block=False)
             except queue.Empty:
@@ -99,13 +102,16 @@ class LearnerWorker(Worker):
             batches_to_insert = batches_to_insert.to(self._local_buffer.storage_device, non_blocking=True)
         self._local_buffer.insert(batches_to_insert)
         self.rollout_buffer.release_trajectories(traj_indices)
+        self.collected += len(batches_to_insert)
 
-        if len(self._local_buffer) >= self.min_replay_size:
-            for epoch in range(self.replay_epochs):
-                train_batch = self._local_buffer.sample(self.train_batch_size)
-                loss, metrics = self._learn_step(train_batch)
-                self._upload_weights()
-                self._report_metrics(metrics)
+        if self.collected == self.replay_period:
+            self.collected = 0
+            if len(self._local_buffer) >= self.min_replay_size:
+                for epoch in range(self.replay_epochs):
+                    train_batch = self._local_buffer.sample(self.train_batch_size)
+                    loss, metrics = self._learn_step(train_batch)
+                    self._upload_weights()
+                    self._report_metrics(metrics)
 
     def _upload_weights(self):
         self.weight_server.update_weights(self.agent.model)

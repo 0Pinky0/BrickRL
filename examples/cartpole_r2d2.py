@@ -38,7 +38,7 @@ if __name__ == '__main__':
         replay_period=32,
         replay_epochs=1,
         min_replay_size=128,
-        max_replay_size=1000,
+        max_replay_size=1024,
         learning_rate=5e-4,
         log_dir=cur_dir,
         experiment_name='cartpole-r2d2',

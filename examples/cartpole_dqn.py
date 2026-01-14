@@ -17,23 +17,24 @@ def env_creator():
 
 if __name__ == '__main__':
     cur_dir = str(Path(__file__).parent / 'runs')
+    worker_num = 16
 
     # Agent
     dqn_agent = DQNAgent(
         model=DQNModel(4, 2, 128),
         device=device,
-        worker_num=16,
+        worker_num=worker_num,
     )
     runner = BrlRunner(
         env_creator,
         dqn_agent,
-        num_rollout_envs=16,
+        num_rollout_envs=worker_num,
         sequence_length=40,
         learning_batch_size=128,
         replay_period=32,
         replay_epochs=1,
         min_replay_size=128,
-        max_replay_size=1000,
+        max_replay_size=1024,
         learning_rate=5e-4,
         log_dir=cur_dir,
         experiment_name='cartpole-dqn',
