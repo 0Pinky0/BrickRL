@@ -66,7 +66,7 @@ class LearnerWorker(Worker):
     def _on_start(self):
         # TODO: Maybe compile?
         num_gpus = torch.cuda.device_count()
-        desired_device = torch.device(f'cuda:{self.worker_id % num_gpus}' if num_gpus > 0 else 'cpu')
+        desired_device = torch.device(f'cuda:{0}' if num_gpus > 0 else 'cpu')
         self.agent.to(device=desired_device)
         self.weight_server.load_weights(self.agent.model)
 
@@ -113,7 +113,7 @@ class LearnerWorker(Worker):
             return
 
         import os
-        path = os.path.join(self.log_dir, f'ckpt_envstep_{env_step}.pt')
+        path = os.path.join(self.log_dir, f'ckpt_step_{env_step}.pt')
 
         checkpoint = {
             'model_state_dict': self.agent.model.state_dict(),
@@ -129,7 +129,6 @@ class LearnerWorker(Worker):
 
     def _check_and_save(self):
         should_save = False
-        current_env_step = 0
 
         # Query current env_step
         val = self.query_metric('env_step')

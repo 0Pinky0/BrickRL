@@ -81,6 +81,7 @@ class BrlRunner:
             max_return_to_stop: Optional[float] = None,
             stop_window: int = 10,
             checkpoint_save_interval: int = 0,
+            sync_weights_interval: float = 0.0,
     ):
         """
         Initialize the episodic collector.
@@ -145,6 +146,7 @@ class BrlRunner:
         self.max_return_to_stop = max_return_to_stop
         self.stop_window = stop_window
         self.checkpoint_save_interval = checkpoint_save_interval
+        self.sync_weights_interval = sync_weights_interval
         self._stop_conditions_met_count = 0
 
         # Set multiprocessing start method
@@ -302,6 +304,7 @@ class BrlRunner:
             self.infer_batch_size,
             report_queue=self._report_queue,
             shared_metrics=self._shared_metrics,
+            sync_weights_interval=self.sync_weights_interval,
         )
         self._rollout_pool = RolloutWorkerPool(
             self.num_rollout_envs,

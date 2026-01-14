@@ -42,6 +42,7 @@ class InferenceWorker(Worker):
             # Dynamic batching parameters
             max_wait_time: float = 0.025,  # 25ms max wait for batch collection
             min_batch_ratio: float = 0.33,  # Process when batch >= 33% of max size
+            sync_weights_interval: float = 0.0,
     ):
         super().__init__('InferenceWorker', shutdown_event, report_queue, shared_metrics)
         self.agent = agent
@@ -51,9 +52,11 @@ class InferenceWorker(Worker):
         self.inference_batch_size = inference_batch_size
         self.max_wait_time = max_wait_time
         self.min_batch_size = max(1, int(inference_batch_size * min_batch_ratio))
+        self.sync_weights_interval = sync_weights_interval
 
         self._local_weight_version = -1
         self._batches_processed = 0
+        self.last_sync_time = 0.0
 
     @property
     def device(self):
@@ -66,7 +69,12 @@ class InferenceWorker(Worker):
         self.agent.model.eval()
 
         num_gpus = torch.cuda.device_count()
-        desired_device = torch.device(f'cuda:{self.worker_id % num_gpus}' if num_gpus > 0 else 'cpu')
+        if num_gpus > 1:
+            desired_device = torch.device(f'cuda:{1 + self.worker_id % (num_gpus - 1)}')
+        elif num_gpus == 1:
+            desired_device = torch.device('cuda:0')
+        else:
+            desired_device = torch.device('cpu')
         self.agent.to(device=desired_device)
         # Initial weight sync
         self._sync_weights()
@@ -132,13 +140,15 @@ class InferenceWorker(Worker):
             self._replay_buffer._action_ready_events[traj_idx].set()
 
         self._batches_processed += 1
-        self._sync_weights()
+        if time.time() - self.last_sync_time > self.sync_weights_interval:
+            self._sync_weights()
 
     def _sync_weights(self):
         """Synchronize weights from shared memory."""
         current_version = self._shared_weights.version
         if current_version > self._local_weight_version:
             self._local_weight_version = self._shared_weights.load_weights(self.agent.model)
+        self.last_sync_time = time.time()
 
 
 class InferenceWorkerPool(WorkerPool):
@@ -162,6 +172,7 @@ class InferenceWorkerPool(WorkerPool):
             # Dynamic batching parameters
             max_wait_time: float = 0.025,
             min_batch_ratio: float = 0.33,
+            sync_weights_interval: float = 0.0,
     ):
         self._shutdown_event = mp.Event()
         super().__init__(
@@ -174,4 +185,5 @@ class InferenceWorkerPool(WorkerPool):
             shared_metrics=shared_metrics,
             max_wait_time=max_wait_time,
             min_batch_ratio=min_batch_ratio,
+            sync_weights_interval=sync_weights_interval,
         )

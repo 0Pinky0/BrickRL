@@ -23,27 +23,30 @@ class BRLAgent(ABC, nn.Module):
     def __init__(
             self,
             model: nn.Module,
-            inference_only: bool = False,
     ):
         super().__init__()
         self.model = model
-        if inference_only:
-            for attr in self.get_non_inference_attributes():
-                parts = attr.split(".")
-                if not hasattr(self, parts[0]):
-                    continue
-                target_name = parts[0]
-                target_obj = getattr(self, target_name)
-                # Traverse from the next part on (if nested).
-                for part in parts[1:]:
-                    if not hasattr(target_obj, part):
-                        target_obj = None
-                        break
-                    target_name = part
-                    target_obj = getattr(target_obj, target_name)
-                # Delete, if target is valid.
-                if target_obj is not None:
-                    delattr(self, target_name)
+
+    def to_inference_only(self):
+        for attr in self.get_non_inference_attributes():
+            parts = attr.split(".")
+            if not hasattr(self, parts[0]):
+                continue
+            target_name = parts[0]
+            target_obj = getattr(self, target_name)
+            # Traverse from the next part on (if nested).
+            for part in parts[1:]:
+                if not hasattr(target_obj, part):
+                    target_obj = None
+                    break
+                target_name = part
+                target_obj = getattr(target_obj, target_name)
+            # Delete, if target is valid.
+            if target_obj is not None:
+                delattr(self, target_name)
+        for p in self.model.parameters():
+            p.requires_grad = False  # we don't train anything here
+        self.model.eval()
 
     @property
     def device(self):
