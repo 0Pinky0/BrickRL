@@ -284,7 +284,7 @@ class RolloutBuffer(TrajectoryBuffer):
                 traj_idx = new_traj_idx
             else:
                 # For evaluators, keep working on original trajectory
-                last_sample = self._buffer[traj_idx, -1]
+                last_sample = self._buffer[traj_idx, -1].clone()
                 self._buffer[traj_idx].zero_()
                 self.cursors[traj_idx] = 0
                 self._buffer[traj_idx, 0] = last_sample

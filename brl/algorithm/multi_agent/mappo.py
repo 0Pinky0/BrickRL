@@ -29,8 +29,8 @@ class MAPPOModel(nn.Module):
             state_dim, hidden_dim, block_num, tail_layer_norm=True
         )
 
-        self.policy_rnn = nn.GRUCell(hidden_dim, hidden_dim)
-        self.policy_rnn_norm = nn.LayerNorm(hidden_dim)
+        # self.policy_rnn = nn.GRUCell(hidden_dim, hidden_dim)
+        # self.policy_rnn_norm = nn.LayerNorm(hidden_dim)
         # TODO: Try stateless value net (Value already based on global info)
         # self.value_rnn = nn.GRUCell(hidden_dim, hidden_dim)
 
@@ -43,10 +43,10 @@ class MAPPOModel(nn.Module):
             self,
             obs: torch.Tensor,
             avail_actions: torch.Tensor,
-            rnn_state: torch.Tensor,
+            # rnn_state: torch.Tensor,
     ) -> torch.Tensor:
         embeds = self.policy_encoder(obs)
-        embeds, rnn_state = self.policy_rnn(embeds, rnn_state)
+        # embeds, rnn_state = self.policy_rnn(embeds, rnn_state)
         logits = self.policy_head(embeds)
         logits -= (1.0 - avail_actions.float()) * 1e8
         return logits

@@ -90,6 +90,13 @@ class BRLAgent(ABC, nn.Module):
         worker_ids = batch.get('worker_id')
         greedy_actions = action_dist.mode
         random_actions = action_dist.sample()
+        # if worker_ids.ndim < greedy_actions.ndim:
+        #     worker_ids.unsqueeze(-1)
+        while worker_ids.ndim < random_actions.ndim:
+             worker_ids = worker_ids.unsqueeze(-1)
+        if worker_ids.shape != random_actions.shape:
+             worker_ids = worker_ids.expand_as(random_actions)
+
         actions = torch.where(worker_ids < 0, greedy_actions, random_actions)
         return actions
 
