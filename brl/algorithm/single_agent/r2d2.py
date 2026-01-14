@@ -138,24 +138,26 @@ class R2D2Agent(BRLAgent):
             }
         }
 
+    @torch.inference_mode()
     def burn_in(self, batch_burn_in):
         observation = batch_burn_in['observation']
         online_state = batch_burn_in['rnn_state'][:, :1]
         online_state = online_state.transpose(0, 1).contiguous()
         _, burn_in_state = self.model(observation, online_state)
-        burn_in_state = burn_in_state.transpose(0, 1)
-        valid_mask = batch_burn_in['valid'][:, -1:].unsqueeze(-1)
+        burn_in_state = burn_in_state.squeeze(0)
+        valid_mask = batch_burn_in['valid'][:, -1:]
         burn_in_state = torch.where(
             valid_mask,
             burn_in_state,
             torch.zeros_like(burn_in_state),
         )
-        return burn_in_state.squeeze(1)
+        return burn_in_state
 
     def forward_train(self, batch: TensorDict, **kwargs):
-        batch_burn_in, batch = batch[:, :self.burn_in_length], batch[:, self.burn_in_length:]
-        burn_in_state = self.burn_in(batch_burn_in)
-        batch['rnn_state'][:, 0] = burn_in_state
+        if self.burn_in_length > 0:
+            batch_burn_in, batch = batch[:, :self.burn_in_length], batch[:, self.burn_in_length:]
+            burn_in_state = self.burn_in(batch_burn_in)
+            batch['rnn_state'][:, 0] = burn_in_state
         curr_q_values, next_q_values = self.get_selected_values(batch)
         # Last step is only for terminal state
         batch = batch[:, :-1]

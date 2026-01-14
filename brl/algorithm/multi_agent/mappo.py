@@ -29,8 +29,8 @@ class MAPPOModel(nn.Module):
             state_dim, hidden_dim, block_num, tail_layer_norm=True
         )
 
-        # self.policy_rnn = nn.GRUCell(hidden_dim, hidden_dim)
-        # self.policy_rnn_norm = nn.LayerNorm(hidden_dim)
+        self.policy_rnn = nn.GRU(hidden_dim, hidden_dim, batch_first=True)
+        self.policy_rnn_norm = nn.LayerNorm(hidden_dim)
         # TODO: Try stateless value net (Value already based on global info)
         # self.value_rnn = nn.GRUCell(hidden_dim, hidden_dim)
 
@@ -43,24 +43,32 @@ class MAPPOModel(nn.Module):
             self,
             obs: torch.Tensor,
             avail_actions: torch.Tensor,
-            # rnn_state: torch.Tensor,
-    ) -> torch.Tensor:
+            rnn_state: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         embeds = self.policy_encoder(obs)
-        # embeds, rnn_state = self.policy_rnn(embeds, rnn_state)
+        embeds, rnn_state = self.policy_rnn(embeds.unsqueeze(1), rnn_state.unsqueeze(0))
+        embeds, rnn_state = embeds.squeeze(1), rnn_state.squeeze(0)
+
+        embeds = self.policy_rnn_norm(embeds)
         logits = self.policy_head(embeds)
         logits -= (1.0 - avail_actions.float()) * 1e8
-        return logits
+        return logits, rnn_state
 
     def forward(
             self,
             obs: torch.Tensor,
             avail_actions: torch.Tensor,
             global_state: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        logits = self.policy_head(self.policy_encoder(obs))
+            rnn_state: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        embeds = self.policy_encoder(obs)
+        embeds, rnn_state = self.policy_rnn(embeds, rnn_state)
+        embeds = self.policy_rnn_norm(embeds)
+        logits = self.policy_head(embeds)
         logits -= (1.0 - avail_actions.float()) * 1e8
+
         value, value_logits = self.value_head(self.value_encoder(global_state))
-        return logits, value, value_logits
+        return logits, value, value_logits, rnn_state
 
     def value_loss(self, logits: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
         target_probs = self.value_head.transform_to_probs(target)
@@ -76,6 +84,8 @@ class MAPPOAgent(BRLAgent):
             input_dim: int,
             state_dim: int,
             action_dim: int,
+            n_agents: int,
+            burn_in_length: int,
             gamma: float = 0.99,
             gae_lambda: float = 0.95,
             clip_ratio: float = 0.2,
@@ -85,12 +95,17 @@ class MAPPOAgent(BRLAgent):
             use_dual_clip: bool = False,
             dual_clip_ratio: float = 3.0,
             use_value_transform: bool = False,
+            hidden_dim: int = 128,
     ):
         model = MAPPOModel(
             input_dim,
             state_dim,
             action_dim,
+            hidden_dim,
         )
+        self.n_agents = n_agents
+        self.rnn_state_dim = hidden_dim
+        self.burn_in_length = burn_in_length
         super().__init__(model)
         self.gamma = gamma
         self.gae_lambda = gae_lambda
@@ -109,30 +124,84 @@ class MAPPOAgent(BRLAgent):
             self.register_buffer('biased_advantage_scale', torch.tensor(0.0))
             self.register_buffer('ema_counter', torch.tensor(0.0))
 
-    def _policy_logits(self, batch: TensorDict) -> torch.Tensor:
-        obs = batch['observation', 'obs']
-        action_mask = batch['observation', 'avail_actions']
-        logits = self.model.forward_policy(obs, action_mask)
-        return logits
+    def _policy_logits(self, batch: TensorDict) -> tuple[torch.Tensor, torch.Tensor]:
+        # [Batch, Agents, ...]
+        B, A = batch['observation', 'obs'].shape[:2]
+
+        obs = batch['observation', 'obs'].flatten(0, 1)
+        action_mask = batch['observation', 'avail_actions'].flatten(0, 1)
+        rnn_state = batch['rnn_state'].flatten(0, 1)
+        logits, rnn_state = self.model.forward_policy(obs, action_mask, rnn_state)
+
+        return logits.reshape(B, A, -1), rnn_state.reshape(B, A, -1)
 
     def _policy_value(self, batch: TensorDict) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        obs = batch['observation', 'obs']
+        B, T, A = batch['observation', 'obs'].shape[:3]
+        obs = batch['observation', 'obs'].transpose(1, 2).flatten(0, 1)
         state = batch['observation', 'state']
-        action_mask = batch['observation', 'avail_actions']
-        logits, value, value_logits = self.model(obs, action_mask, state)
+        action_mask = batch['observation', 'avail_actions'].transpose(1, 2).flatten(0, 1)
+        rnn_state = (
+            batch['rnn_state']
+            .transpose(1, 2)
+            .flatten(0, 1)
+            [:, :1]
+            .transpose(0, 1)
+            .contiguous()
+        )
+        logits, value, value_logits, rnn_state = self.model(obs, action_mask, state, rnn_state)
+        logits = logits.reshape(B, A, T, -1).transpose(1, 2)
         return logits, value, value_logits
 
+    def init_extras(self):
+        return {
+            'rnn_state': torch.zeros((self.n_agents, self.rnn_state_dim), dtype=torch.float32),
+        }
+
     def forward_inference(self, batch: TensorDict, **kwargs) -> dict[str, torch.Tensor]:
-        logits = self._policy_logits(batch)
+        logits, rnn_state = self._policy_logits(batch)
         action_dist = Categorical(logits=logits)
         actions = self.sample_actions_from_dist(batch, action_dist)
         log_probs = action_dist.log_prob(actions)
         return {
             'action': actions,
             'log_prob': log_probs,
+            'next': {
+                'rnn_state': rnn_state,
+            }
         }
 
+    @torch.inference_mode()
+    def burn_in(self, batch_burn_in):
+        B, T, A = batch_burn_in['observation', 'obs'].shape[:3]
+
+        obs = batch_burn_in['observation', 'obs'].transpose(1, 2).flatten(0, 1)
+        state = batch_burn_in['observation', 'state']
+        action_mask = batch_burn_in['observation', 'avail_actions'].transpose(1, 2).flatten(0, 1)
+        online_state = (
+            batch_burn_in['rnn_state']
+            .transpose(1, 2)
+            .flatten(0, 1)
+            [:, :1]
+            .transpose(0, 1)
+            .contiguous()
+        )
+
+        _, _, _, burn_in_state = self.model(obs, action_mask, state, online_state)
+        burn_in_state = burn_in_state.squeeze(0)
+        valid_mask = batch_burn_in['observation', 'avail_agents'][:, -1:].transpose(1, 2).flatten(0, 1)
+        burn_in_state = torch.where(
+            valid_mask,
+            burn_in_state,
+            torch.zeros_like(burn_in_state),
+        )
+        burn_in_state = burn_in_state.reshape(B, A, -1)
+        return burn_in_state
+
     def forward_train(self, batch: TensorDict, **kwargs) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+        if self.burn_in_length > 0:
+            batch_burn_in, batch = batch[:, :self.burn_in_length], batch[:, self.burn_in_length:]
+            burn_in_state = self.burn_in(batch_burn_in)
+            batch['rnn_state'][:, 0] = burn_in_state
         # Recompute policy and value
         logits, values, value_logits = self._policy_value(batch)
         # Expect batch shape [B, T + 1] for values and obs

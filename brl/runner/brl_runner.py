@@ -41,10 +41,10 @@ def dummy_run(
     dummy_extras = agent.init_extras()
     dummy_sample.update(dummy_extras)
     agent_output = agent.forward_inference(
-        TensorDict(dummy_sample).unsqueeze(0).unsqueeze(0).to(agent.device))
+        TensorDict(dummy_sample).unsqueeze(0).to(agent.device))
     if 'next' in agent_output:
         agent_output.pop('next')
-    dummy_sample.update(agent_output.squeeze(0).squeeze(0).to_dict(convert_tensors='numpy'))
+    dummy_sample.update(agent_output.squeeze(0).to_dict(convert_tensors='numpy'))
     return dummy_sample
 
 

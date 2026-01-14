@@ -22,22 +22,30 @@ if __name__ == '__main__':
     dummy_env = env_creator()
     env_info = dummy_env._env.get_env_info()
     n_actions = env_info['n_actions']
+    n_agents = env_info['n_agents']
     obs_size = env_info['obs_shape']
     state_size = env_info['state_shape']
     dummy_env.close()
     del dummy_env
+
     # Agent
+    # burn_in_length = 20
+    burn_in_length = 2
+
     ppo_agent = MAPPOAgent(
         input_dim=obs_size,
         state_dim=state_size,
         action_dim=n_actions,
+        n_agents=n_agents,
+        burn_in_length=burn_in_length,
     )
     # runner = BrlRunner(
     #     env_creator,
     #     ppo_agent,
     #     num_rollout_envs=1,
     #     num_evaluate_envs=0,
-    #     sequence_length=4,
+    #     sequence_length=4 + burn_in_length,
+    #     sequence_overlap=burn_in_length,
     #     learning_batch_size=2,
     #     infer_batch_size=1,
     #     rollout_buffer_scale=2.5,
@@ -48,15 +56,19 @@ if __name__ == '__main__':
     runner = BrlRunner(
         env_creator,
         ppo_agent,
-        num_rollout_envs=6,
-        num_evaluate_envs=0,
-        sequence_length=40,
-        learning_batch_size=32,
-        infer_batch_size=3,
+        num_rollout_envs=8,
+        num_evaluate_envs=1,
+        sequence_length=40 + burn_in_length,
+        sequence_overlap=burn_in_length,
+        learning_batch_size=48,
+        replay_epochs=4,
         num_actors=2,
-        rollout_buffer_scale=2,
+        infer_batch_size=4,
+        rollout_buffer_scale=2.5,
         learning_rate=5e-4,
         log_dir=cur_dir,
         experiment_name=f'{map_name}-mappo',
+        max_step_to_stop=10_050_000,
+        sync_weights_interval=2.0,
     )
     runner.run()
