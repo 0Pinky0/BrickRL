@@ -61,9 +61,10 @@ class RolloutWorker(Worker):
             replay_buffer: RolloutBuffer,
             shutdown_event: Type[mp.Event],
             report_queue: Optional[mp.Queue] = None,
+            query_queue: Optional[mp.Queue] = None,
             env_kwargs: Optional[dict] = None,
     ):
-        super().__init__('RolloutWorker', shutdown_event, report_queue)
+        super().__init__('RolloutWorker', shutdown_event, report_queue, query_queue)
         self._env_kwargs = {}
         if isinstance(env_kwargs, dict):
             self._env_kwargs.update(env_kwargs)
@@ -166,6 +167,7 @@ class DoubleBufferedRolloutWorker(Worker):
             replay_buffer: RolloutBuffer,
             shutdown_event: Type[mp.Event],
             report_queue: Optional[mp.Queue] = None,
+            query_queue: Optional[mp.Queue] = None,
             env_kwargs: Optional[dict] = None,
             num_splits: int = 2,
     ):
@@ -175,10 +177,11 @@ class DoubleBufferedRolloutWorker(Worker):
             replay_buffer: Shared buffer for trajectory data
             shutdown_event: Event to signal shutdown
             report_queue: Queue for reporting metrics
+            query_queue: Queue for querying metrics
             env_kwargs: Additional kwargs passed to env_creator
             num_splits: Number of environment splits (2 = double-buffering)
         """
-        super().__init__('DoubleBufferedRolloutWorker', shutdown_event, report_queue)
+        super().__init__('DoubleBufferedRolloutWorker', shutdown_event, report_queue, query_queue)
         self._env_kwargs = {}
         if isinstance(env_kwargs, dict):
             self._env_kwargs.update(env_kwargs)
@@ -418,6 +421,7 @@ class RolloutWorkerPool(WorkerPool):
             env_creator: Callable[[], gym.Env],
             replay_buffer: RolloutBuffer,
             report_queue: Optional[mp.Queue] = None,
+            query_queue: Optional[mp.Queue] = None,
             env_kwargs: Optional[dict] = None,
     ):
         self._shutdown_event = mp.Event()
@@ -426,6 +430,7 @@ class RolloutWorkerPool(WorkerPool):
             env_creator=env_creator,
             replay_buffer=replay_buffer,
             report_queue=report_queue,
+            query_queue=query_queue,
             env_kwargs=env_kwargs,
         )
 
@@ -445,6 +450,7 @@ class DoubleBufferedRolloutWorkerPool(WorkerPool):
             env_creator: Callable[[], gym.Env],
             replay_buffer: RolloutBuffer,
             report_queue: Optional[mp.Queue] = None,
+            query_queue: Optional[mp.Queue] = None,
             env_kwargs: Optional[dict] = None,
             num_splits: int = 2,
     ):
@@ -454,6 +460,7 @@ class DoubleBufferedRolloutWorkerPool(WorkerPool):
             env_creator: Factory function to create environments
             replay_buffer: Shared IPC buffer
             report_queue: Queue for metrics reporting
+            query_queue: Queue for querying metrics
             env_kwargs: Additional kwargs for env_creator
             num_splits: Number of environment splits per worker (default=2)
         """
@@ -463,6 +470,7 @@ class DoubleBufferedRolloutWorkerPool(WorkerPool):
             env_creator=env_creator,
             replay_buffer=replay_buffer,
             report_queue=report_queue,
+            query_queue=query_queue,
             env_kwargs=env_kwargs,
             num_splits=num_splits,
         )

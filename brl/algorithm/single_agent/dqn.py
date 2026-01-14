@@ -36,7 +36,7 @@ class DQNAgent(BRLAgent):
             model: nn.Module,
             device: torch.device,
             worker_num: int,
-            gamma: float = 0.997,
+            gamma: float = 0.99,
             lambda_: float = 0.8,
             use_target_network: bool = False,
             use_value_transform: bool = True,

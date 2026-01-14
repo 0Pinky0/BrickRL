@@ -30,6 +30,7 @@ class MAPPOModel(nn.Module):
         )
 
         self.policy_rnn = nn.GRUCell(hidden_dim, hidden_dim)
+        self.policy_rnn_norm = nn.LayerNorm(hidden_dim)
         # TODO: Try stateless value net (Value already based on global info)
         # self.value_rnn = nn.GRUCell(hidden_dim, hidden_dim)
 

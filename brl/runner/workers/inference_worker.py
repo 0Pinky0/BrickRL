@@ -38,11 +38,12 @@ class InferenceWorker(Worker):
             inference_batch_size: int,
             shutdown_event: Type[mp.Event],
             report_queue: Optional[mp.Queue] = None,
+            query_queue: Optional[mp.Queue] = None,
             # Dynamic batching parameters
             max_wait_time: float = 0.025,  # 25ms max wait for batch collection
             min_batch_ratio: float = 0.33,  # Process when batch >= 33% of max size
     ):
-        super().__init__('InferenceWorker', shutdown_event, report_queue)
+        super().__init__('InferenceWorker', shutdown_event, report_queue, query_queue)
         self.agent = agent
         self._shared_weights = shared_weights
         self._replay_buffer = replay_buffer
@@ -151,6 +152,7 @@ class InferenceWorkerPool(WorkerPool):
             replay_buffer: RolloutBuffer,
             inference_batch_size: int,
             report_queue: Optional[mp.Queue] = None,
+            query_queue: Optional[mp.Queue] = None,
             # Dynamic batching parameters
             max_wait_time: float = 0.025,
             min_batch_ratio: float = 0.33,
@@ -163,6 +165,7 @@ class InferenceWorkerPool(WorkerPool):
             replay_buffer=replay_buffer,
             inference_batch_size=inference_batch_size,
             report_queue=report_queue,
+            query_queue=query_queue,
             max_wait_time=max_wait_time,
             min_batch_ratio=min_batch_ratio,
         )

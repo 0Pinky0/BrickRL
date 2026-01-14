@@ -42,5 +42,7 @@ if __name__ == '__main__':
         learning_rate=5e-4,
         log_dir=cur_dir,
         experiment_name='cartpole-r2d2',
+        max_step_to_stop=100_000,
+        max_return_to_stop=200.0,
     )
     runner.run()

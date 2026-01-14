@@ -51,7 +51,7 @@ class R2D2Agent(BRLAgent):
             hidden_dim: int = 128,
             block_num: int = 2,
             dueling: bool = True,
-            gamma: float = 0.997,
+            gamma: float = 0.99,
             lambda_: float = 0.8,
             use_target_network: bool = False,
             use_value_transform: bool = True,

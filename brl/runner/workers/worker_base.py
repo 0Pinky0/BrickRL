@@ -30,12 +30,14 @@ class Worker:
             worker_name: str,
             shutdown_event: Type[mp.Event],
             report_queue: Optional[mp.Queue] = None,
+            query_queue: Optional[mp.Queue] = None,
     ):
         torch.set_num_threads(1)
         torch.multiprocessing.set_sharing_strategy('file_system')
         self.worker_id = self.WorkerIdCounter.get_next_id(worker_name)
         self.shutdown_event = shutdown_event
         self.report_queue = report_queue
+        self.query_queue = query_queue
 
         self.logger = brl_logger
         self._worker_name = f'{worker_name}-{self.worker_id}'
@@ -43,6 +45,27 @@ class Worker:
         # Ready barrier: set in subprocess after _on_start() completes.
         # NOTE: This Event is created in the parent process and shared with the subprocess.
         self._ready_event = mp.Event()
+
+    def query_metric(self, key: str, timeout: float = 1.0) -> Optional[float | int]:
+        """
+        Query a metric from RecordWorker.
+        
+        Args:
+            key: Metric key to query (e.g. 'train_step', 'Rollout/episode_return')
+            timeout: Timeout in seconds
+            
+        Returns:
+            Metric value or None if failed/timed out
+        """
+        if self.query_queue is None:
+            return None
+            
+        response_queue = mp.Manager().Queue(-1)
+        try:
+            self.query_queue.put((key, response_queue))
+            return response_queue.get(timeout=timeout)
+        except Exception:
+            return None
 
     def allocate_resource(self, niceness: int, bind_cpu: int):
         if bind_cpu:
@@ -173,7 +196,13 @@ class Worker:
 
         try:
             while not self.shutdown_event.is_set():
-                self._on_work()
+                try:
+                    self._on_work()
+                except (FileNotFoundError, ConnectionRefusedError, BrokenPipeError):
+                    # Resource manager might be closed by parent process during shutdown
+                    if self.shutdown_event.is_set():
+                        break
+                    raise  # Re-raise if not shutting down
 
         except BaseException as e:
             # Don't dump a full traceback for clean shutdown paths; just log.

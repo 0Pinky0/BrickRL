@@ -3,31 +3,6 @@ Episodic Collector for High-Throughput RL Training
 
 This module provides a multi-process episodic data collection system
 with shared memory buffer, distributed inference, and parallel rollouts.
-
-Architecture:
-    Main Process
-        ├── SharedReplayBuffer (TensorDict in shared memory)
-        ├── SharedModelWeights (model parameters in shared memory)
-        │
-        ├── InferenceWorkerPool
-        │   ├── InferenceWorker-0 (GPU/CPU)
-        │   ├── InferenceWorker-1
-        │   └── ...
-        │
-        ├── RolloutWorkerPool
-        │   ├── RolloutWorker-0 (env interactions)
-        │   ├── RolloutWorker-1
-        │   └── ...
-        │
-        └── LearnerWorker (training on GPU)
-
-Data Flow:
-    1. RolloutWorkers step environments, write to SharedBuffer
-    2. RolloutWorkers request actions from InferenceWorkers via queue
-    3. InferenceWorkers batch requests, run model, return actions
-    4. When episode done, RolloutWorker signals via ready_queue
-    5. LearnerWorker collects ready trajectories, trains, updates SharedWeights
-    6. InferenceWorkers periodically sync from SharedWeights
 """
 import math
 import time
@@ -102,6 +77,10 @@ class BrlRunner:
             num_actors: int = 1,
             log_dir: str = None,
             experiment_name: str = None,
+            max_step_to_stop: Optional[int] = None,
+            max_return_to_stop: Optional[float] = None,
+            stop_window: int = 10,
+            checkpoint_save_interval: int = 0,
     ):
         """
         Initialize the episodic collector.
@@ -126,6 +105,10 @@ class BrlRunner:
             replay_memmap_path: Path to store memmap files.
             log_dir: Path to store logs and checkpoints.
             experiment_name: Name of the experiment.
+            max_step_to_stop: Stop training when train_step reaches this value.
+            max_return_to_stop: Stop training when average episode return reaches this value.
+            stop_window: Number of consecutive checks required to trigger stop.
+            checkpoint_save_interval: Environment steps interval to save checkpoint. 0 means every 100 train steps.
         """
         self.env_creator = env_creator
         self.agent = agent
@@ -158,6 +141,12 @@ class BrlRunner:
             experiment_name or 'brl-experiment',
         ))
 
+        self.max_step_to_stop = max_step_to_stop
+        self.max_return_to_stop = max_return_to_stop
+        self.stop_window = stop_window
+        self.checkpoint_save_interval = checkpoint_save_interval
+        self._stop_conditions_met_count = 0
+
         # Set multiprocessing start method
         mp.set_start_method('spawn', force=True)
 
@@ -167,14 +156,59 @@ class BrlRunner:
 
         self._inference_pool: Optional[InferenceWorkerPool] = None
         self._rollout_pool: Optional[RolloutWorkerPool] = None
+        self._evaluate_pool: Optional[EvaluatorWorkerPool] = None
         self._learner_worker: Optional[LearnerWorker] = None
         self._record_worker: Optional[RecordWorker] = None
         self._shutdown_event: Optional[mp.Event] = None
         self._report_queue: Optional[mp.Queue] = None
+        self._query_queue: Optional[mp.Queue] = None
+
+        self._mp_manager = mp.Manager()
+        self.response_queue = self._mp_manager.Queue(-1)
 
         # State
         self._started = False
         self._start_time = None
+
+    def _query_metric(self, key: str, timeout: float = 1.0) -> Optional[float | int]:
+        """Query a metric from RecordWorker (main process version)."""
+        if self._query_queue is None:
+            return None
+
+        try:
+            self._query_queue.put((key, self.response_queue))
+            return self.response_queue.get(timeout=timeout)
+        except Exception:
+            return None
+
+    def _check_stop_conditions(self) -> bool:
+        """Check if training stop conditions are met."""
+        if self.max_step_to_stop is None and self.max_return_to_stop is None:
+            return False
+
+        current_step = self._query_metric('env_step')
+        current_return = self._query_metric(
+            'Eval/episode_return' if self.num_evaluate_envs > 0 else 'Rollout/episode_return')
+
+        conditions = []
+
+        if self.max_step_to_stop is not None and current_step is not None:
+            conditions.append(current_step >= self.max_step_to_stop)
+
+        if self.max_return_to_stop is not None and current_return is not None:
+            conditions.append(current_return >= self.max_return_to_stop)
+
+        if len(conditions) > 0 and any(conditions):
+            self._stop_conditions_met_count += 1
+            if self._stop_conditions_met_count >= self.stop_window:
+                self._logger.info(
+                    f"Stop conditions met: step={current_step}, return={current_return}"
+                )
+                return True
+        else:
+            self._stop_conditions_met_count = 0
+
+        return False
 
     def run(self):
         """
@@ -196,29 +230,33 @@ class BrlRunner:
         def _pool_alive(pool: Any) -> bool:
             if pool is None:
                 return True
-            workers = getattr(pool, "_workers", None)
+            workers = getattr(pool, '_workers', None)
             if not workers:
                 return True
             return all(_worker_alive(w) for w in workers)
 
-        poll_s = 0.5
+        poll_s = 1.5
         try:
-            self._logger.info("[EpisodicCollector] Running (press Ctrl+C to stop)...")
+            self._logger.info('[EpisodicCollector] Running (press Ctrl+C to stop)...')
             while True:
                 # If any worker died unexpectedly, stop the run loop.
                 if not _pool_alive(self._rollout_pool):
-                    raise RuntimeError("Rollout worker exited unexpectedly")
+                    raise RuntimeError('Rollout worker exited unexpectedly')
                 if not _pool_alive(self._inference_pool):
-                    raise RuntimeError("Inference worker exited unexpectedly")
+                    raise RuntimeError('Inference worker exited unexpectedly')
                 if self._learner_worker is not None and not _worker_alive(self._learner_worker):
-                    raise RuntimeError("Learner worker exited unexpectedly")
+                    raise RuntimeError('Learner worker exited unexpectedly')
                 if self._record_worker is not None and not _worker_alive(self._record_worker):
-                    raise RuntimeError("Stats worker exited unexpectedly")
+                    raise RuntimeError('Record worker exited unexpectedly')
+
+                if self._check_stop_conditions():
+                    self._logger.info('[EpisodicCollector] Stop conditions met, shutting down...')
+                    break
 
                 time.sleep(poll_s)
 
         except KeyboardInterrupt:
-            self._logger.info("[EpisodicCollector] KeyboardInterrupt received, shutting down...")
+            self._logger.info('[EpisodicCollector] KeyboardInterrupt received, shutting down...')
         finally:
             self.shutdown()
 
@@ -232,6 +270,7 @@ class BrlRunner:
         # Create shutdown event
         self._shutdown_event = mp.Event()
         self._report_queue = mp.Queue(maxsize=10000)
+        self._query_queue = mp.Queue()
 
         self._weight_server = SharedModelWeights(self.agent.model)
         sample_recipe = dummy_run(self.env_creator, self.agent)
@@ -253,9 +292,12 @@ class BrlRunner:
             replay_epochs=self.replay_epochs,
             learning_rate=self.learning_rate,
             report_queue=self._report_queue,
+            query_queue=self._query_queue,
             memmap=self.replay_memmap,
             memmap_path=self.replay_memmap_path,
             shutdown_event=self._shutdown_event,
+            log_dir=f'{self._log_dir}/{self.experiment_name}',
+            checkpoint_save_interval=self.checkpoint_save_interval,
         )
         self._inference_pool = InferenceWorkerPool(
             self.num_actors,
@@ -264,23 +306,27 @@ class BrlRunner:
             self._replay_buffer,
             self.infer_batch_size,
             report_queue=self._report_queue,
+            query_queue=self._query_queue,
         )
         self._rollout_pool = RolloutWorkerPool(
             self.num_rollout_envs,
             self.env_creator,
             self._replay_buffer,
             report_queue=self._report_queue,
+            query_queue=self._query_queue,
         )
         self._evaluate_pool = EvaluatorWorkerPool(
             self.num_evaluate_envs,
             self.env_creator,
             self._replay_buffer,
             report_queue=self._report_queue,
+            query_queue=self._query_queue,
         )
         self._record_worker = RecordWorker(
             report_queue=self._report_queue,
             shutdown_event=self._shutdown_event,
             log_dir=f'{self._log_dir}/{self.experiment_name}',
+            query_queue=self._query_queue,
         )
 
         self._rollout_pool.start()
@@ -293,6 +339,8 @@ class BrlRunner:
         ready_timeout_s = 60.0
         if self._rollout_pool is not None and not self._rollout_pool.wait_ready(timeout=ready_timeout_s):
             raise RuntimeError("Rollout workers failed to initialize in time")
+        if self._evaluate_pool is not None and not self._evaluate_pool.wait_ready(timeout=ready_timeout_s):
+            raise RuntimeError("Evaluate workers failed to initialize in time")
         if self._inference_pool is not None and not self._inference_pool.wait_ready(timeout=ready_timeout_s):
             raise RuntimeError("Inference workers failed to initialize in time")
         if self._learner_worker is not None and not self._learner_worker.wait_ready(timeout=ready_timeout_s):
@@ -319,6 +367,10 @@ class BrlRunner:
         if self._rollout_pool is not None:
             self._rollout_pool.shutdown(timeout=timeout / 3)
             self._logger.info('[EpisodicCollector] Rollout workers stopped')
+
+        if self._evaluate_pool is not None:
+            self._evaluate_pool.shutdown(timeout=timeout / 3)
+            self._logger.info('[EpisodicCollector] Evaluator workers stopped')
 
         if self._inference_pool is not None:
             self._inference_pool.shutdown(timeout=timeout / 3)
@@ -348,6 +400,9 @@ class BrlRunner:
 
         elapsed = time.time() - self._start_time if self._start_time else 0.0
         self._logger.info(f'[EpisodicCollector] Shutdown complete (ran for {elapsed:.1f}s)')
+
+        if hasattr(self, '_mp_manager') and self._mp_manager is not None:
+            self._mp_manager.shutdown()
 
     def __enter__(self):
         """Context manager entry."""

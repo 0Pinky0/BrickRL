@@ -16,6 +16,7 @@ class RecordWorker(Worker):
             report_queue: mp.Queue,
             shutdown_event: mp.Event,
             log_dir: str,
+            query_queue: Optional[mp.Queue] = None,
             log_interval_seconds: float = 2.5,
             smooth_window: int = 100,
     ):
@@ -23,6 +24,7 @@ class RecordWorker(Worker):
         self.log_dir = log_dir
         self.log_interval = log_interval_seconds
         self.smooth_window = smooth_window
+        self.query_queue = query_queue
 
         # Local aggregation buffer
         self.metrics_buffer = {}
@@ -41,13 +43,50 @@ class RecordWorker(Worker):
     def _on_work(self):
         if time.time() - self.last_log_time > self.log_interval:
             self._flush_metrics()
+        
+        # Process reports
         try:
-            payload = self.report_queue.get_nowait()
-            self._process_message(payload)
+            while True:
+                payload = self.report_queue.get_nowait()
+                self._process_message(payload)
         except queue.Empty:
             pass
         except Exception as e:
             self.logger.error(f'[{self._worker_name}] Error processing message: {e}')
+
+        # Process queries
+        if self.query_queue is not None:
+            try:
+                while True:
+                    query_payload = self.query_queue.get_nowait()
+                    self._process_query(query_payload)
+            except queue.Empty:
+                pass
+            except Exception as e:
+                self.logger.error(f'[{self._worker_name}] Error processing query: {e}')
+
+    def _process_query(self, payload):
+        key, response_queue = payload
+        value = None
+        
+        # Check step tracker first
+        if key in self.global_step_tracker:
+            value = self.global_step_tracker[key]
+        # Then check metrics buffer
+        elif key in self.metrics_buffer:
+            entry = self.metrics_buffer[key]
+            if entry['agg'] == 'none':
+                # Return latest value for non-aggregated metrics
+                if entry['values']:
+                    value = entry['values'][-1]
+            elif entry['values']:
+                # Return smoothed value for aggregated metrics
+                value = np.mean(entry['values'])
+        
+        try:
+            response_queue.put(value)
+        except Exception:
+            pass
 
     def _process_report(self, data):
         key, value, agg_method, step_type = data
@@ -55,6 +94,15 @@ class RecordWorker(Worker):
         if agg_method == 'none':
             cur_step = self.global_step_tracker.get(step_type, 0)
             self.writer.add_scalar(key, value, cur_step)
+            
+            # Also store the latest value for querying
+            if key not in self.metrics_buffer:
+                self.metrics_buffer[key] = {
+                    'values': deque(maxlen=1),  # Only keep latest
+                    'agg': 'none',
+                    'step_type': step_type,
+                }
+            self.metrics_buffer[key]['values'].append(value)
             return
 
         # Store in buffer

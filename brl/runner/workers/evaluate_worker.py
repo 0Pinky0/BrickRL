@@ -14,9 +14,10 @@ class EvaluatorWorker(Worker):
             replay_buffer: RolloutBuffer,
             shutdown_event: Type[mp.Event],
             report_queue: Optional[mp.Queue] = None,
+            query_queue: Optional[mp.Queue] = None,
             env_kwargs: Optional[dict] = None,
     ):
-        super().__init__('EvaluateWorker', shutdown_event, report_queue)
+        super().__init__('EvaluateWorker', shutdown_event, report_queue, query_queue)
         self._env_kwargs = {}
         if isinstance(env_kwargs, dict):
             self._env_kwargs.update(env_kwargs)
@@ -93,6 +94,7 @@ class EvaluatorWorkerPool(WorkerPool):
             env_creator: Callable[[], gym.Env],
             replay_buffer: RolloutBuffer,
             report_queue: Optional[mp.Queue] = None,
+            query_queue: Optional[mp.Queue] = None,
             env_kwargs: Optional[dict] = None,
     ):
         self._shutdown_event = mp.Event()
@@ -101,5 +103,6 @@ class EvaluatorWorkerPool(WorkerPool):
             env_creator=env_creator,
             replay_buffer=replay_buffer,
             report_queue=report_queue,
+            query_queue=query_queue,
             env_kwargs=env_kwargs,
         )

@@ -31,8 +31,11 @@ class LearnerWorker(Worker):
             memmap: bool,
             memmap_path: str = None,
             report_queue: Optional[mp.Queue] = None,
+            query_queue: Optional[mp.Queue] = None,
+            log_dir: str = None,
+            checkpoint_save_interval: int = 0,
     ):
-        super().__init__(f'LearnerWorker', shutdown_event, report_queue)
+        super().__init__(f'LearnerWorker', shutdown_event, report_queue, query_queue)
         self.agent = agent
         self.device = self.agent.device
         self.weight_server = weight_server
@@ -42,6 +45,11 @@ class LearnerWorker(Worker):
         self.max_replay_size = max_replay_size
         self.replay_period = replay_period
         self.replay_epochs = replay_epochs
+        
+        self.log_dir = log_dir
+        self.save_interval = checkpoint_save_interval
+        self.last_save_env_step = 0
+        self.train_step = 0
 
         self.collected = 0
 
@@ -87,6 +95,46 @@ class LearnerWorker(Worker):
                 agg_method='none',
             )
 
+    def _save_checkpoint(self, env_step: int):
+        if self.log_dir is None:
+            return
+            
+        import os
+        path = os.path.join(self.log_dir, f'ckpt_envstep_{env_step}.pt')
+        
+        checkpoint = {
+            'model_state_dict': self.agent.model.state_dict(),
+            'optimizer_state_dict': self._optimizer.state_dict(),
+            'env_step': env_step,
+            'train_step': self.train_step,
+        }
+        try:
+            torch.save(checkpoint, path)
+            self.logger.info(f"[{self._worker_name}] Saved checkpoint to {path}")
+        except Exception as e:
+            self.logger.error(f"[{self._worker_name}] Failed to save checkpoint: {e}")
+
+    def _check_and_save(self):
+        should_save = False
+        current_env_step = 0
+        
+        # Query current env_step from RecordWorker
+        val = self.query_metric('env_step')
+        current_env_step = int(val) if val is not None else 0
+        
+        if self.save_interval == 0:
+            # Default: every 100 train steps
+            if self.train_step > 0 and self.train_step % 100 == 0:
+                should_save = True
+        else:
+            # Interval based on env_step
+            if current_env_step - self.last_save_env_step >= self.save_interval:
+                should_save = True
+                self.last_save_env_step = current_env_step
+        
+        if should_save:
+            self._save_checkpoint(current_env_step)
+
     def _on_work(self):
         # Request available trajectory
         processed_traj = [self.rollout_buffer.fetch_available_trajectory()]
@@ -112,6 +160,8 @@ class LearnerWorker(Worker):
                     loss, metrics = self._learn_step(train_batch)
                     self._upload_weights()
                     self._report_metrics(metrics)
+                    self.train_step += 1
+                self._check_and_save()
 
     def _upload_weights(self):
         self.weight_server.update_weights(self.agent.model)

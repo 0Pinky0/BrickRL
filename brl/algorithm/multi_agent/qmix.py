@@ -21,11 +21,14 @@ class QMixModel(nn.Module):
         self.encoder = SimbaEncoder(
             input_dim, hidden_dim, block_num, tail_layer_norm=True
         )
+        self.rnn = nn.GRU(hidden_dim, hidden_dim, batch_first=True)
+        self.rnn_norm = nn.LayerNorm(hidden_dim)
         self.head = QHead(hidden_dim, action_dim, dueling)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        logits = self.encoder(x)
-        q_values = self.head(logits)
+    def forward(self, x: torch.Tensor, h: torch.Tensor) -> torch.Tensor:
+        embeds = self.encoder(x)
+        embeds, h = self.rnn(embeds, h)
+        q_values = self.head(embeds)
         return q_values
 
 

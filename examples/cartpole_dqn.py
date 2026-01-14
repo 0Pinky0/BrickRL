@@ -38,5 +38,9 @@ if __name__ == '__main__':
         learning_rate=5e-4,
         log_dir=cur_dir,
         experiment_name='cartpole-dqn',
+        max_step_to_stop=100_000,
+        max_return_to_stop=200.0,
+        checkpoint_save_interval=10_000,
+        stop_window=3, # Require 2 consecutive checks
     )
     runner.run()
