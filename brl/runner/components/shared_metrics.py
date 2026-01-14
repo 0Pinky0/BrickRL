@@ -1,0 +1,37 @@
+import ctypes
+import multiprocessing as mp
+from typing import Dict, Any
+
+class SharedMetrics:
+    """
+    Shared memory storage for high-frequency metrics access.
+    
+    Allows RecordWorker to broadcast metrics (env_step, train_step, etc.)
+    so other workers can read them without blocking IPC queries.
+    """
+    
+    def __init__(self):
+        # Define shared values
+        self._env_step = mp.Value(ctypes.c_long, 0)
+        self._train_step = mp.Value(ctypes.c_long, 0)
+        self._rollout_return = mp.Value(ctypes.c_double, 0.0)
+        self._eval_return = mp.Value(ctypes.c_double, 0.0)
+        
+        # Mapping for easy access
+        self._metrics = {
+            'env_step': self._env_step,
+            'train_step': self._train_step,
+            'Rollout/episode_return': self._rollout_return,
+            'Eval/episode_return': self._eval_return,
+        }
+
+    def update(self, key: str, value: float | int):
+        """Update a metric value (Called by RecordWorker)."""
+        if key in self._metrics:
+            self._metrics[key].value = value
+
+    def get(self, key: str) -> float | int:
+        """Get a metric value (Called by Readers)."""
+        if key in self._metrics:
+            return self._metrics[key].value
+        return 0

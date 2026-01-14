@@ -239,6 +239,8 @@ class BrlRunner:
                 # If any worker died unexpectedly, stop the run loop.
                 if not _pool_alive(self._rollout_pool):
                     raise RuntimeError('Rollout worker exited unexpectedly')
+                if not _pool_alive(self._evaluate_pool):
+                    raise RuntimeError('Evaluate worker exited unexpectedly')
                 if not _pool_alive(self._inference_pool):
                     raise RuntimeError('Inference worker exited unexpectedly')
                 if self._learner_worker is not None and not _worker_alive(self._learner_worker):
