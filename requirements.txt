@@ -1,5 +1,0 @@
-torch
-tensordict
-gymnasium
-pysc2
-tensorboard
