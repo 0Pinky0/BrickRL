@@ -64,6 +64,7 @@ class LearnerWorker(Worker):
         return self.agent.device
 
     def _on_start(self):
+        self.allocate_resource(niceness=0)
         # TODO: Maybe compile?
         num_gpus = torch.cuda.device_count()
         desired_device = torch.device(f'cuda:{0}' if num_gpus > 0 else 'cpu')

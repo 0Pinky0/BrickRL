@@ -33,8 +33,6 @@ class Worker:
             report_queue: Optional[mp.Queue] = None,
             shared_metrics: Optional[SharedMetrics] = None,
     ):
-        torch.set_num_threads(1)
-        torch.multiprocessing.set_sharing_strategy('file_system')
         self.worker_id = self.WorkerIdCounter.get_next_id(worker_name)
         self.shutdown_event = shutdown_event
         self.report_queue = report_queue
@@ -60,19 +58,37 @@ class Worker:
         """
         if self.shared_metrics is None:
             return None
-            
+
         return self.shared_metrics.get(key)
 
-    def allocate_resource(self, niceness: int, bind_cpu: int):
+    def allocate_resource(self, niceness: int, bind_cpu: bool = False, reverse: bool = False):
+        torch.set_num_threads(1)
+        torch.multiprocessing.set_sharing_strategy('file_system')
         if bind_cpu:
             try:
                 p = psutil.Process()
-                num_cpus = psutil.cpu_count(logical=True)
-                cpu_to_bind = self.worker_id % num_cpus
-
+                # 关键修改：获取当前进程允许使用的 CPU 列表，而不是机器总核数
                 if hasattr(p, 'cpu_affinity'):
-                    p.cpu_affinity([cpu_to_bind])
-                    self.logger.info(f'[{self._worker_name}] Bound to CPU Core: {cpu_to_bind}')
+                    available_cpus = p.cpu_affinity()
+
+                    if available_cpus:
+                        # 1. 计算在可用列表中的索引
+                        cpu_index = self.worker_id
+                        if reverse:
+                            cpu_index = -cpu_index
+                        cpu_index = cpu_index % len(available_cpus)
+                        # 2. 从列表中取出真实的 CPU ID（可能是 0, 1，也可能是 32, 33 等）
+                        cpu_to_bind = available_cpus[cpu_index]
+
+                        p.cpu_affinity([cpu_to_bind])
+                        self.logger.info(
+                            f'[{self._worker_name}] Bound to CPU Core: {cpu_to_bind} (Available: {available_cpus})')
+                    else:
+                        self.logger.warning(
+                            f'[{self._worker_name}] Could not determine available CPUs (affinity list empty).')
+                else:
+                    self.logger.warning(f'[{self._worker_name}] System does not support cpu_affinity.')
+
             except Exception as e:
                 self.logger.warning(f'[{self._worker_name}] Failed to set CPU affinity: {e}')
         try:

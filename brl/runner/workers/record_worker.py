@@ -37,6 +37,7 @@ class RecordWorker(Worker):
         self.last_log_time = time.time()
 
     def _on_start(self):
+        self.allocate_resource(niceness=20)
         self.writer = SummaryWriter(log_dir=self.log_dir)
         self.last_log_time = time.time()
 

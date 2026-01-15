@@ -63,6 +63,7 @@ class InferenceWorker(Worker):
         return self.agent.device
 
     def _on_start(self):
+        self.allocate_resource(niceness=2)
         # Initialize model
         for p in self.agent.model.parameters():
             p.requires_grad = False  # we don't train anything here

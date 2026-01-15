@@ -76,6 +76,7 @@ class RolloutWorker(Worker):
         self._env: Optional[gym.Env] = None
 
     def _on_start(self):
+        self.allocate_resource(niceness=12, bind_cpu=True, reverse=False)
         self._env = self._env_creator()
 
     def _on_shutdown(self):
