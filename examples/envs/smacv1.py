@@ -81,15 +81,25 @@ class SMACv1(gym.Env):
         return observation, {}
 
     def step(self, action):
-        reward, terminated, info = self._env.step(action)
+        # If environment break out of connection error, treat as truncated
+        connection_error = False
+
+        reward, done, info = self._env.step(action)
         observation = self._get_observation()
+
         truncated = self._env._episode_steps >= self._env.episode_limit
+        if len(info) == 0:
+            connection_error = True
+            truncated = True
+        terminated = done and not truncated
         if terminated or truncated:
             game_stats = self._env.get_stats()
-            info['extras'] = {
-                'win_rate': game_stats['win_rate'],
-                'battle_won': info['battle_won'],
-            }
+            if not connection_error:
+                info['extras'] = {
+                    'win_rate': game_stats['win_rate'],
+                    'battle_won': info['battle_won'],
+                }
+
         return observation, reward, terminated, truncated, info
 
     def render(self):
