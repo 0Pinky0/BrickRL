@@ -25,13 +25,18 @@ class SharedMetrics:
             'Eval/episode_return': self._eval_return,
         }
 
+        # Manager for dynamic metrics (Slow path, but extensible)
+        self._dynamic_metrics = mp.Manager().dict()
+
     def update(self, key: str, value: float | int):
         """Update a metric value (Called by RecordWorker)."""
         if key in self._metrics:
             self._metrics[key].value = value
+        else:
+            self._dynamic_metrics[key] = value
 
     def get(self, key: str) -> float | int:
         """Get a metric value (Called by Readers)."""
         if key in self._metrics:
             return self._metrics[key].value
-        return 0
+        return self._dynamic_metrics.get(key, 0)

@@ -16,7 +16,6 @@ from tensordict import TensorDict
 from .components import RolloutBuffer, SharedModelWeights, SharedMetrics
 from .utils import logger as brl_logger
 from .workers import InferenceWorkerPool, RolloutWorkerPool, LearnerWorker, RecordWorker
-from .workers.evaluate_worker import EvaluatorWorkerPool
 from ..agent.agent_base import BRLAgent
 
 
@@ -82,6 +81,7 @@ class BrlRunner:
             stop_window: int = 10,
             checkpoint_save_interval: int = 0,
             sync_weights_interval: float = 0.0,
+            init_timeout: Optional[float] = None,
     ):
         """
         Initialize the episodic collector.
@@ -148,25 +148,22 @@ class BrlRunner:
         self.checkpoint_save_interval = checkpoint_save_interval
         self.sync_weights_interval = sync_weights_interval
         self._stop_conditions_met_count = 0
+        self.init_timeout = init_timeout
 
         # Set multiprocessing start method
         mp.set_start_method('spawn', force=True)
 
         # Components (created on start)
-        self._replay_buffer: Optional[RolloutBuffer] = None
+        self.rollout_buffer: Optional[RolloutBuffer] = None
         self._weight_server: Optional[SharedModelWeights] = None
         self._shared_metrics: Optional[SharedMetrics] = None
 
         self._inference_pool: Optional[InferenceWorkerPool] = None
         self._rollout_pool: Optional[RolloutWorkerPool] = None
-        self._evaluate_pool: Optional[EvaluatorWorkerPool] = None
         self._learner_worker: Optional[LearnerWorker] = None
         self._record_worker: Optional[RecordWorker] = None
         self._shutdown_event: Optional[mp.Event] = None
         self._report_queue: Optional[mp.Queue] = None
-
-        self._mp_manager = mp.Manager()
-        self.response_queue = self._mp_manager.Queue(-1)
 
         # State
         self._started = False
@@ -239,8 +236,6 @@ class BrlRunner:
                 # If any worker died unexpectedly, stop the run loop.
                 if not _pool_alive(self._rollout_pool):
                     raise RuntimeError('Rollout worker exited unexpectedly')
-                if not _pool_alive(self._evaluate_pool):
-                    raise RuntimeError('Evaluate worker exited unexpectedly')
                 if not _pool_alive(self._inference_pool):
                     raise RuntimeError('Inference worker exited unexpectedly')
                 if self._learner_worker is not None and not _worker_alive(self._learner_worker):
@@ -273,7 +268,7 @@ class BrlRunner:
         self._weight_server = SharedModelWeights(self.agent.model)
         self._shared_metrics = SharedMetrics()
         sample_recipe = dummy_run(self.env_creator, self.agent)
-        self._replay_buffer = RolloutBuffer(
+        self.rollout_buffer = RolloutBuffer(
             sample_recipe,
             self.rollout_buffer_size,
             self.sequence_length,
@@ -283,7 +278,7 @@ class BrlRunner:
         self._learner_worker = LearnerWorker(
             agent=self.agent,
             weight_server=self._weight_server,
-            rollout_buffer=self._replay_buffer,
+            rollout_buffer=self.rollout_buffer,
             train_batch_size=self.train_batch_size,
             min_replay_size=self.min_replay_size,
             max_replay_size=self.max_replay_size,
@@ -302,23 +297,17 @@ class BrlRunner:
             self.num_actors,
             self.agent,
             self._weight_server,
-            self._replay_buffer,
+            self.rollout_buffer,
             self.infer_batch_size,
             report_queue=self._report_queue,
             shared_metrics=self._shared_metrics,
             sync_weights_interval=self.sync_weights_interval,
         )
         self._rollout_pool = RolloutWorkerPool(
-            self.num_rollout_envs,
-            self.env_creator,
-            self._replay_buffer,
-            report_queue=self._report_queue,
-            shared_metrics=self._shared_metrics,
-        )
-        self._evaluate_pool = EvaluatorWorkerPool(
-            self.num_evaluate_envs,
-            self.env_creator,
-            self._replay_buffer,
+            num_rollout_workers=self.num_rollout_envs,
+            num_evaluate_workers=self.num_evaluate_envs,
+            env_creator=self.env_creator,
+            rollout_buffer=self.rollout_buffer,
             report_queue=self._report_queue,
             shared_metrics=self._shared_metrics,
         )
@@ -330,22 +319,18 @@ class BrlRunner:
         )
 
         self._rollout_pool.start()
-        self._evaluate_pool.start()
         self._learner_worker.start()
         self._inference_pool.start()
         self._record_worker.start()
 
         # Wait for subprocess initialization to complete
-        ready_timeout_s = 60.0
-        if self._rollout_pool is not None and not self._rollout_pool.wait_ready(timeout=ready_timeout_s):
+        if self._rollout_pool is not None and not self._rollout_pool.wait_ready(timeout=self.init_timeout):
             raise RuntimeError("Rollout workers failed to initialize in time")
-        if self._evaluate_pool is not None and not self._evaluate_pool.wait_ready(timeout=ready_timeout_s):
-            raise RuntimeError("Evaluate workers failed to initialize in time")
-        if self._inference_pool is not None and not self._inference_pool.wait_ready(timeout=ready_timeout_s):
+        if self._inference_pool is not None and not self._inference_pool.wait_ready(timeout=self.init_timeout):
             raise RuntimeError("Inference workers failed to initialize in time")
-        if self._learner_worker is not None and not self._learner_worker.wait_ready(timeout=ready_timeout_s):
+        if self._learner_worker is not None and not self._learner_worker.wait_ready(timeout=self.init_timeout):
             raise RuntimeError("Learner worker failed to initialize in time")
-        if self._record_worker is not None and not self._record_worker.wait_ready(timeout=ready_timeout_s):
+        if self._record_worker is not None and not self._record_worker.wait_ready(timeout=self.init_timeout):
             raise RuntimeError("Stats worker failed to initialize in time")
 
         self._started = True
@@ -368,10 +353,6 @@ class BrlRunner:
             self._rollout_pool.shutdown(timeout=timeout / 3)
             self._logger.info('[EpisodicCollector] Rollout workers stopped')
 
-        if self._evaluate_pool is not None:
-            self._evaluate_pool.shutdown(timeout=timeout / 3)
-            self._logger.info('[EpisodicCollector] Evaluator workers stopped')
-
         if self._inference_pool is not None:
             self._inference_pool.shutdown(timeout=timeout / 3)
             self._logger.info('[EpisodicCollector] Inference workers stopped')
@@ -388,7 +369,7 @@ class BrlRunner:
 
         self._started = False
 
-        del self._replay_buffer
+        del self.rollout_buffer
         del self._weight_server
 
         import gc
@@ -400,9 +381,6 @@ class BrlRunner:
 
         elapsed = time.time() - self._start_time if self._start_time else 0.0
         self._logger.info(f'[EpisodicCollector] Shutdown complete (ran for {elapsed:.1f}s)')
-
-        if hasattr(self, '_mp_manager') and self._mp_manager is not None:
-            self._mp_manager.shutdown()
 
     def __enter__(self):
         """Context manager entry."""

@@ -11,8 +11,8 @@ def profiling_context(worker, name: str) -> Generator[None, None, None]:
     depending on the trainer's configuration.
 
     Args:
-        worker (`~transformers.Trainer`):
-            Trainer object.
+        worker (`~BrlWorker`):
+            Worker object.
         name (`str`):
             Name of the block to be profiled. Used as a key in the logged dictionary.
 

@@ -118,7 +118,7 @@ class RecordWorker(Worker):
         train_step = self.global_step_tracker.get('train_step', 0)
         env_step = self.global_step_tracker.get('env_step', 0)
         sps = (env_step - self.last_step) / dt if dt > 0 else 0
-        self.writer.add_scalar('System/FPS', sps, self.log_step)
+        self.writer.add_scalar('System/FPS', sps, env_step)
 
         self.logger.info(f'FPS: {sps:.2f}, Trained Step: {train_step}, Env step: {env_step}')
         self.last_step = env_step  # Reset count

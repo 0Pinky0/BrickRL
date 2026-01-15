@@ -31,7 +31,7 @@ if __name__ == '__main__':
         env_creator,
         dqn_agent,
         num_rollout_envs=worker_num,
-        sequence_length=40 + burn_in_length,
+        sequence_length=40,
         sequence_overlap=burn_in_length,
         learning_batch_size=128,
         replay_period=32,
@@ -42,6 +42,6 @@ if __name__ == '__main__':
         log_dir=cur_dir,
         experiment_name='cartpole-r2d2',
         max_step_to_stop=100_000,
-        max_return_to_stop=200.0,
+        # max_return_to_stop=200.0,
     )
     runner.run()

@@ -25,15 +25,15 @@ if __name__ == '__main__':
     runner = BrlRunner(
         env_creator,
         ppo_agent,
-        num_rollout_envs=16,
+        num_rollout_envs=8,
         sequence_length=40,
-        learning_batch_size=128,
-        replay_period=128,
-        replay_epochs=4,
+        learning_batch_size=32,
+        replay_period=32,
+        replay_epochs=2,
         learning_rate=5e-4,
         log_dir=cur_dir,
         experiment_name='cartpole-ppo',
         max_step_to_stop=100_000,
-        max_return_to_stop=200.0,
+        # max_return_to_stop=200.0,
     )
     runner.run()

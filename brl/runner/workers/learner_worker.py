@@ -129,6 +129,9 @@ class LearnerWorker(Worker):
             self.logger.error(f"[{self._worker_name}] Failed to save checkpoint: {e}")
 
     def _check_and_save(self):
+        if self.save_interval < 0:
+            return
+
         should_save = False
 
         # Query current env_step

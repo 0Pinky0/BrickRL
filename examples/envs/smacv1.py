@@ -1,3 +1,5 @@
+from collections import deque
+
 import gymnasium as gym
 import numpy as np
 from smacv2.env import StarCraft2Env
@@ -47,6 +49,9 @@ class SMACv1(gym.Env):
             ),
         })
 
+        self.win = deque(maxlen=100)
+        self.win.extend([False] * 100)
+
     def _get_avail_actions(self):
         avail_actions = np.array(
             [
@@ -93,11 +98,12 @@ class SMACv1(gym.Env):
             truncated = True
         terminated = done and not truncated
         if terminated or truncated:
-            game_stats = self._env.get_stats()
             if not connection_error:
+                battle_won = info['battle_won']
+                self.win.append(battle_won)
                 info['extras'] = {
-                    'win_rate': game_stats['win_rate'],
-                    'battle_won': info['battle_won'],
+                    'win_rate': sum(self.win) / len(self.win),
+                    'battle_won': battle_won,
                 }
 
         return observation, reward, terminated, truncated, info

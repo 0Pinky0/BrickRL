@@ -143,7 +143,7 @@ class RolloutBuffer(TrajectoryBuffer):
         super().__init__(
             data_spec=data_spec,
             capacity=capacity,
-            sequence_length=sequence_length,
+            sequence_length=sequence_length + sequence_overlap,
             device=torch.device('cpu'),
             memmap=False,
             memmap_path=None,

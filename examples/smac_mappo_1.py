@@ -50,7 +50,7 @@ if __name__ == '__main__':
         ppo_agent,
         num_rollout_envs=120,
         num_evaluate_envs=8,
-        sequence_length=40 + burn_in_length,
+        sequence_length=40,
         sequence_overlap=burn_in_length,
         learning_batch_size=256,
         # replay_period=64,

@@ -99,7 +99,7 @@ class Worker:
     def advance_step(
             self,
             step_count: int,
-            step_type: str,
+            step_type: str = 'env_step',
     ):
         data = (
             step_count,
@@ -119,7 +119,7 @@ class Worker:
             tag: str,
             key: str,
             value: float | int,
-            step_type: str,
+            step_type: str = 'env_step',
             agg_method: str = 'none',
     ):
         """
@@ -243,13 +243,16 @@ class WorkerPool:
         self.shared_metrics = shared_metrics
 
         self._shutdown_event = mp.Event()
-
-        # Create workers
         self._workers = []
+
+        self.init_workers(**worker_kwargs)
+
+    def init_workers(self, **worker_kwargs):
+        # Create workers
         for i in range(self.num_workers):
             worker = self.worker_cls(
                 shutdown_event=self._shutdown_event,
-                shared_metrics=shared_metrics,
+                shared_metrics=self.shared_metrics,
                 **worker_kwargs,
             )
             self._workers.append(worker)

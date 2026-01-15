@@ -30,9 +30,9 @@ readme = "README.md"
 requires-python = ">=3.10, <3.14"
 dependencies = [
     'torch',
-    'tensordict',
+    'tensorboard',
+    'tensordict >= 0.10.0',
     'gymnasium',
-    'pysc2',
-    'tensorboard >= 0.10.0',
+    'psutil',
     # 'smac-hard @ git+https://github.com/devindeng94/smac-hard.git',
 ]
