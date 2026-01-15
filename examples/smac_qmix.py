@@ -1,14 +1,17 @@
 import logging
 from pathlib import Path
 
-import torch
+from absl import logging as absl_logging
 
 from brl.algorithm import QMixAgent
 from brl.runner import BrlRunner
+from examples.envs.cleanup_sc2 import cleanup_sc2_processes
 from examples.envs.smacv1 import SMACv1
 
+absl_logging.set_verbosity(absl_logging.ERROR)
+absl_logging.set_stderrthreshold('error')
 logging.basicConfig(level=logging.INFO)
-device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+logging.getLogger('absl').setLevel(logging.ERROR)
 map_name = '8m'
 
 
@@ -17,6 +20,7 @@ def env_creator():
 
 
 if __name__ == '__main__':
+    cleanup_sc2_processes()
     cur_dir = str(Path(__file__).parent / 'runs')
 
     dummy_env = env_creator()
@@ -57,3 +61,4 @@ if __name__ == '__main__':
         experiment_name=f'{map_name}-mappo',
     )
     runner.run()
+    cleanup_sc2_processes()

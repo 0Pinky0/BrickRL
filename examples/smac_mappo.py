@@ -1,14 +1,18 @@
 import logging
 from pathlib import Path
 
-import torch
+from absl import logging as absl_logging
 
 from brl.algorithm import MAPPOAgent
 from brl.runner import BrlRunner
+from examples.envs.cleanup_sc2 import cleanup_sc2_processes
 from examples.envs.smacv1 import SMACv1
 
+absl_logging.set_verbosity(absl_logging.ERROR)
+absl_logging.set_stderrthreshold('error')
 logging.basicConfig(level=logging.INFO)
-device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+logging.getLogger('absl').setLevel(logging.ERROR)
+
 map_name = '8m'
 
 
@@ -17,6 +21,7 @@ def env_creator():
 
 
 if __name__ == '__main__':
+    cleanup_sc2_processes()
     cur_dir = str(Path(__file__).parent / 'runs')
 
     dummy_env = env_creator()
@@ -29,8 +34,8 @@ if __name__ == '__main__':
     del dummy_env
 
     # Agent
-    # burn_in_length = 20
-    burn_in_length = 2
+    burn_in_length = 20
+    # burn_in_length = 2
 
     ppo_agent = MAPPOAgent(
         input_dim=obs_size,
@@ -56,14 +61,15 @@ if __name__ == '__main__':
     runner = BrlRunner(
         env_creator,
         ppo_agent,
-        num_rollout_envs=8,
+        num_rollout_envs=64,
         num_evaluate_envs=1,
         sequence_length=40 + burn_in_length,
         sequence_overlap=burn_in_length,
-        learning_batch_size=48,
-        replay_epochs=4,
+        learning_batch_size=128,
+        replay_epochs=1,
+        # replay_period=64,
         num_actors=2,
-        infer_batch_size=4,
+        infer_batch_size=32,
         rollout_buffer_scale=2.5,
         learning_rate=5e-4,
         log_dir=cur_dir,
@@ -72,3 +78,4 @@ if __name__ == '__main__':
         sync_weights_interval=2.0,
     )
     runner.run()
+    cleanup_sc2_processes()
