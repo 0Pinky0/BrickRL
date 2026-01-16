@@ -154,6 +154,12 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--map-name", type=str, default="8m", help="SMAC map name.")
     parser.add_argument("--num-rollout-envs", type=int, default=1, help="Number of rollout envs.")
+    parser.add_argument(
+        "--rollout-slots-per-worker",
+        type=int,
+        default=1,
+        help="Number of env slots per rollout worker.",
+    )
     parser.add_argument("--num-actors", type=int, default=1, help="Number of inference workers.")
     parser.add_argument("--sequence-length", type=int, default=32, help="Rollout sequence length.")
     parser.add_argument("--sequence-overlap", type=int, default=0, help="Sequence overlap.")
@@ -174,7 +180,8 @@ def main():
 
     env_creator = build_env_creator(args.map_name)
     sample_recipe = build_sample_recipe(env_creator)
-    capacity = math.ceil(args.rollout_buffer_scale * args.num_rollout_envs)
+    total_rollout_envs = args.num_rollout_envs * args.rollout_slots_per_worker
+    capacity = math.ceil(args.rollout_buffer_scale * total_rollout_envs)
     rollout_buffer = RolloutBuffer(
         sample_recipe,
         capacity,
@@ -189,13 +196,15 @@ def main():
     aggregator.start()
 
     rollout_pool = RolloutWorkerPool(
-        args.num_rollout_envs,
-        env_creator,
-        rollout_buffer,
+        num_rollout_workers=args.num_rollout_envs,
+        num_evaluate_workers=0,
+        env_creator=env_creator,
+        rollout_buffer=rollout_buffer,
         report_queue=report_queue,
         shared_metrics=shared_metrics,
+        slot_count=args.rollout_slots_per_worker,
     )
-    infer_batch_size = args.infer_batch_size or args.num_rollout_envs
+    infer_batch_size = args.infer_batch_size or total_rollout_envs
     inference_pool = RandomLegalInferenceWorkerPool(
         args.num_actors,
         rollout_buffer,
@@ -222,10 +231,10 @@ def main():
 
         elapsed = max(1e-6, end_time - start_time)
         total_fps = (end_step - start_step) / elapsed
-        per_env_fps = total_fps / max(1, args.num_rollout_envs)
+        per_env_fps = total_fps / max(1, total_rollout_envs)
 
         print(
-            f"[SMAC RolloutBuffer] envs={args.num_rollout_envs} "
+            f"[SMAC RolloutBuffer] envs={total_rollout_envs} "
             f"actors={args.num_actors} total_fps={total_fps:.1f} "
             f"per_env_fps={per_env_fps:.1f}"
         )

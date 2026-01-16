@@ -40,5 +40,6 @@ if __name__ == '__main__':
         max_step_to_stop=100_000,
         # max_return_to_stop=200.0,
         checkpoint_save_interval=10_000,
+        rollout_slots_per_worker=2,
     )
     runner.run()

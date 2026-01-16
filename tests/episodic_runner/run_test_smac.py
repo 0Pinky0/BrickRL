@@ -34,9 +34,10 @@ if __name__ == '__main__':
     )
     # Rollout Worker
     rollout_worker_pool = RolloutWorkerPool(
-        16,
-        env_creator,
-        replay_buffer,
+        num_rollout_workers=16,
+        num_evaluate_workers=0,
+        env_creator=env_creator,
+        rollout_buffer=replay_buffer,
     )
     inference_worker_pool = InferenceWorkerPool(
         1,

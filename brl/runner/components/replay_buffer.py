@@ -186,16 +186,28 @@ class RolloutBuffer(TrajectoryBuffer):
         self._ready_trajectories_queue.put(traj_idx)
         return traj_idx
 
-    def request_action(self, traj_idx: int):
-        """Request an action from underlying buffer."""
+    def submit_action_request(self, traj_idx: int):
+        """Submit an action request without blocking."""
         self._action_request_queue.put(traj_idx)
-        self._action_ready_events[traj_idx].wait()
 
+    def is_action_ready(self, traj_idx: int) -> bool:
+        """Check if an action is ready for a trajectory."""
+        return self._action_ready_events[traj_idx].is_set()
+
+    def consume_action(self, traj_idx: int):
+        """Consume a ready action for a trajectory."""
+        if not self._action_ready_events[traj_idx].is_set():
+            raise RuntimeError(f"Action for traj {traj_idx} is not ready")
         action = self._buffer['action'][traj_idx, self.cursors[traj_idx].item()]
         self.cursors[traj_idx] += 1
-
         self._action_ready_events[traj_idx].clear()
         return action.cpu().tolist()
+
+    def request_action(self, traj_idx: int):
+        """Request an action from underlying buffer."""
+        self.submit_action_request(traj_idx)
+        self._action_ready_events[traj_idx].wait()
+        return self.consume_action(traj_idx)
 
     def fetch_action_request(self, block: bool = True, timeout: float | None = None):
         """Fetch one pending action request.

@@ -82,6 +82,7 @@ class BrlRunner:
             checkpoint_save_interval: int = 0,
             sync_weights_interval: float = 0.0,
             init_timeout: Optional[float] = None,
+            rollout_slots_per_worker: int = 1,
     ):
         """
         Initialize the episodic collector.
@@ -94,7 +95,7 @@ class BrlRunner:
             learning_rate: Optimizer learning rate.
             learning_batch_size: Batch size of a single learn step.
             num_actors: Number of inference worker to deploy.
-            num_rollout_envs: Number of environments for rollout.
+            num_rollout_envs: Number of rollout workers (each has N env slots).
             num_evaluate_envs: Number of environments for evaluate.
             infer_batch_size: Max batch size to start an inference.
             rollout_buffer_scale: How many times the buffer size is relative to env numbers.
@@ -110,6 +111,7 @@ class BrlRunner:
             max_return_to_stop: Stop training when average episode return reaches this value.
             stop_window: Number of consecutive checks required to trigger stop.
             checkpoint_save_interval: Environment steps interval to save checkpoint. 0 means every 100 train steps.
+            rollout_slots_per_worker: Number of env slots per rollout worker.
         """
         self.env_creator = env_creator
         self.agent = agent
@@ -119,11 +121,13 @@ class BrlRunner:
         self.num_rollout_envs = num_rollout_envs
         self.num_evaluate_envs = num_evaluate_envs
         self.num_actors = num_actors
+        self.rollout_slots_per_worker = max(1, int(rollout_slots_per_worker))
 
-        self.infer_batch_size = infer_batch_size or num_rollout_envs
+        total_rollout_slots = self.num_rollout_envs * self.rollout_slots_per_worker
+        self.infer_batch_size = infer_batch_size or total_rollout_slots
         self.train_batch_size = learning_batch_size
         rollout_buffer_scale = max(2.0, rollout_buffer_scale)
-        self.rollout_buffer_size = math.ceil(rollout_buffer_scale * num_rollout_envs) + num_evaluate_envs
+        self.rollout_buffer_size = math.ceil(rollout_buffer_scale * total_rollout_slots) + num_evaluate_envs
 
         self.min_replay_size = min_replay_size or learning_batch_size
         self.max_replay_size = max_replay_size or learning_batch_size
@@ -310,6 +314,7 @@ class BrlRunner:
             rollout_buffer=self.rollout_buffer,
             report_queue=self._report_queue,
             shared_metrics=self._shared_metrics,
+            slot_count=self.rollout_slots_per_worker,
         )
         self._record_worker = RecordWorker(
             report_queue=self._report_queue,
