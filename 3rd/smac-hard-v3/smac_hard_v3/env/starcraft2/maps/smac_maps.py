@@ -2,13 +2,21 @@ from __future__ import absolute_import
 from __future__ import division
 from __future__ import print_function
 
-from .....pysc2.maps import lib
+from pysc2.maps import lib
 
 
 
 class SMACMap(lib.Map):
-    directory = "new_maps"
+    directory = "new_maps"  # SMAC-Hard 脚本对手模式使用 new_maps
     download = "https://github.com/oxwhirl/smac#smac-maps"
+
+
+class SMACMapComputer(lib.Map):
+    directory = "SMAC_Maps"  # Computer AI 模式使用原版 SMAC 地图
+    download = "https://github.com/oxwhirl/smac#smac-maps"
+    players = 2
+    step_mul = 8
+    game_steps_per_episode = 0
     players = 2
     step_mul = 8
     game_steps_per_episode = 0
@@ -337,5 +345,12 @@ def get_smac_map_registry():
     return map_param_registry
 
 
+# 为脚本对手模式注册地图（使用 new_maps 目录）
 for name in map_param_registry.keys():
     globals()[name] = type(name, (SMACMap,), dict(filename=name))
+
+# 为 Computer AI 模式注册地图（使用 SMAC_Maps 目录）
+# 使用 "_computer" 后缀区分
+for name in map_param_registry.keys():
+    computer_name = name + "_computer"
+    globals()[computer_name] = type(computer_name, (SMACMapComputer,), dict(filename=name))

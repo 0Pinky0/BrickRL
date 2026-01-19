@@ -81,8 +81,8 @@ class Worker:
                         cpu_to_bind = available_cpus[cpu_index]
 
                         p.cpu_affinity([cpu_to_bind])
-                        self.logger.info(
-                            f'[{self._worker_name}] Bound to CPU Core: {cpu_to_bind} (Available: {available_cpus})')
+                        # self.logger.info(
+                        #     f'[{self._worker_name}] Bound to CPU Core: {cpu_to_bind} (Available: {available_cpus})')
                     else:
                         self.logger.warning(
                             f'[{self._worker_name}] Could not determine available CPUs (affinity list empty).')

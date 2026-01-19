@@ -18,16 +18,16 @@ import enum
 import math
 from absl import logging
 
-from ....pysc2 import maps
-from ....pysc2 import run_configs
-from ....pysc2.lib import protocol
+import subprocess
+
+from pysc2 import maps
+from pysc2 import run_configs
+from pysc2.lib import protocol
 
 from s2clientprotocol import common_pb2 as sc_common
 from s2clientprotocol import sc2api_pb2 as sc_pb
 from s2clientprotocol import raw_pb2 as r_pb
 from s2clientprotocol import debug_pb2 as d_pb
-
-
 
 from . import portspicker
 from . import run_parallel
@@ -74,39 +74,42 @@ class StarCraft2Env(MultiAgentEnv):
     """
 
     def __init__(
-        self,
-        map_name="8m",
-        step_mul=8,
-        move_amount=2,
-        difficulty="7",
-        game_version=None,
-        seed=None,
-        continuing_episode=False,
-        obs_all_health=True,
-        obs_own_health=True,
-        obs_last_action=False,
-        obs_pathing_grid=False,
-        obs_terrain_height=False,
-        obs_instead_of_state=False,
-        obs_timestep_number=False,
-        state_last_action=True,
-        state_timestep_number=False,
-        reward_sparse=False,
-        reward_only_positive=True,
-        reward_death_value=10,
-        reward_win=200,
-        reward_defeat=0,
-        reward_negative_scale=0.5,
-        reward_scale=True,
-        reward_scale_rate=20,
-        replay_dir="",
-        replay_prefix="",
-        window_size_x=1280,
-        window_size_y=720,
-        heuristic_ai=False,
-        heuristic_rest=False,
-        debug=False,
-        use_ability = True
+            self,
+            map_name="8m",
+            step_mul=8,
+            move_amount=2,
+            difficulty="7",
+            game_version=None,
+            seed=None,
+            continuing_episode=False,
+            obs_all_health=True,
+            obs_own_health=True,
+            obs_last_action=False,
+            obs_pathing_grid=False,
+            obs_terrain_height=False,
+            obs_instead_of_state=False,
+            obs_timestep_number=False,
+            obs_return_dict=True,
+            pad_to_max_units=True,
+            state_last_action=True,
+            state_timestep_number=False,
+            reward_sparse=False,
+            reward_only_positive=True,
+            reward_death_value=10,
+            reward_win=200,
+            reward_defeat=0,
+            reward_negative_scale=0.5,
+            reward_scale=True,
+            reward_scale_rate=20,
+            replay_dir="",
+            replay_prefix="",
+            window_size_x=1280,
+            window_size_y=720,
+            heuristic_ai=False,
+            heuristic_rest=False,
+            debug=False,
+            use_ability=True,
+            use_script_opponent=True,  # 新增：True=脚本对手(SMAC-Hard), False=Computer AI(原版SMAC)
     ):
         """
         Create a StarCraftC2Env environment.
@@ -152,6 +155,12 @@ class StarCraft2Env(MultiAgentEnv):
         obs_timestep_number : bool, optional
             Whether observations include the current timestep of the episode
             (default is False).
+        obs_return_dict : bool, optional
+            Return structured observation dicts instead of flat vectors
+            (default is True).
+        pad_to_max_units : bool, optional
+            Pad ally/enemy feature tensors to max(n_agents, n_enemies)
+            (default is True).
         state_last_action : bool, optional
             Include the last actions of all agents as part of the global state
             (default is True).
@@ -209,6 +218,7 @@ class StarCraft2Env(MultiAgentEnv):
         map_params = get_map_params(self.map_name)
         self.n_agents = map_params["n_agents"]
         self.n_enemies = map_params["n_enemies"]
+        self.max_n_agents = max(self.n_agents, self.n_enemies)
         self.episode_limit = map_params["limit"]
         self._move_amount = move_amount
         self._step_mul = step_mul
@@ -222,6 +232,8 @@ class StarCraft2Env(MultiAgentEnv):
         self.obs_pathing_grid = obs_pathing_grid
         self.obs_terrain_height = obs_terrain_height
         self.obs_timestep_number = obs_timestep_number
+        self.obs_return_dict = obs_return_dict
+        self.pad_to_max_units = pad_to_max_units
         self.state_last_action = state_last_action
         self.state_timestep_number = state_timestep_number
         if self.obs_all_health:
@@ -272,7 +284,7 @@ class StarCraft2Env(MultiAgentEnv):
         self._unit_types = None
 
         self.max_reward = (
-            self.n_enemies * self.reward_death_value + self.reward_win
+                self.n_enemies * self.reward_death_value + self.reward_win
         )
 
         # create lists containing the names of attributes returned in states
@@ -312,6 +324,7 @@ class StarCraft2Env(MultiAgentEnv):
         self.previous_ally_units = None
         self.previous_enemy_units = None
         self.last_action = np.zeros((self.n_agents, self.n_actions))
+        self.last_action_opponent = np.zeros((self.n_enemies, self.n_actions))
         self._min_unit_type = 0
         self.marine_id = self.marauder_id = self.medivac_id = 0
         self.hydralisk_id = self.zergling_id = self.baneling_id = 0
@@ -329,14 +342,24 @@ class StarCraft2Env(MultiAgentEnv):
         # MODIFIED
         self._sc2_procs = None
         self._controllers = None
-        self.players = 2
         self.use_ability = use_ability
+
+        # 新增：对手模式开关
+        self.use_script_opponent = use_script_opponent
+        if self.use_script_opponent:
+            self.players = 2  # 脚本对手模式：两个 SC2 进程
+        else:
+            self.players = 1  # Computer AI 模式：一个 SC2 进程
+            self._sc2_proc = None
+            self._controller = None
 
         self.ability_dict = ability_dict
 
-        self.agent_ability_dict = {}
-        self.bandit = SimpleOpponentBandit(n_opponents=len(SCRIPT_DICT[self.map_name]), epsilon=1)
-        
+        self.agent_ability_dict = [{}, {}]
+        if self.use_script_opponent:
+            self.bandit = SimpleOpponentBandit(n_opponents=len(SCRIPT_DICT[self.map_name]), epsilon=1)
+        else:
+            self.bandit = None
 
         # Try to avoid leaking SC2 processes on shutdown
         atexit.register(lambda: self.close())
@@ -344,8 +367,57 @@ class StarCraft2Env(MultiAgentEnv):
     def _launch(self):
         """Launch the StarCraft II game."""
 
-        print('LAUNCH')
+        # print('LAUNCH')
 
+        if self.use_script_opponent:
+            # 脚本对手模式：启动两个 SC2 进程
+            self._launch_script_opponent_mode()
+        else:
+            # Computer AI 模式：启动一个 SC2 进程
+            self._launch_computer_ai_mode()
+
+    def _launch_computer_ai_mode(self):
+        """启动单进程 Computer AI 模式（类似原版 SMAC）"""
+        self._run_config = run_configs.get(version=self.game_version)
+        # Computer AI 模式使用 SMAC_Maps 目录中的原版地图
+        computer_map_name = self.map_name + "_computer"
+        _map = maps.get(computer_map_name)
+
+        # Setting up the interface
+        interface_options = sc_pb.InterfaceOptions(raw=True, score=False)
+        self._sc2_proc = self._run_config.start(
+            window_size=self.window_size, want_rgb=False,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        self._controller = self._sc2_proc.controller
+
+        # Request to create the game
+        create = sc_pb.RequestCreateGame(
+            local_map=sc_pb.LocalMap(
+                map_path=_map.path,
+                map_data=self._run_config.map_data(_map.path),
+            ),
+            realtime=False,
+            random_seed=self._seed,
+        )
+        create.player_setup.add(type=sc_pb.Participant)
+        create.player_setup.add(
+            type=sc_pb.Computer,
+            race=races[self._bot_race],
+            difficulty=difficulties[self.difficulty],
+        )
+        self._controller.create_game(create)
+
+        join = sc_pb.RequestJoinGame(
+            race=races[self._agent_race], options=interface_options
+        )
+        self._controller.join_game(join)
+
+        game_info = self._controller.game_info()
+        self._setup_map_info(game_info)
+
+    def _launch_script_opponent_mode(self):
+        """启动双进程脚本对手模式（SMAC-Hard 默认模式）"""
         while True:
             try:
                 self.parallel = run_parallel.RunParallel()
@@ -356,11 +428,14 @@ class StarCraft2Env(MultiAgentEnv):
                 interface_options = sc_pb.InterfaceOptions(raw=True, score=False)
 
                 self.ports = portspicker.pick_unused_ports(self.players * 2)
-                self._sc2_procs = [self._run_config.start(window_size=self.window_size, want_rgb=False) for _ in range(self.players)]
+                self._sc2_procs = [self._run_config.start(
+                    window_size=self.window_size, want_rgb=False,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                ) for _ in range(self.players)]
                 self._controllers = [p.controller for p in self._sc2_procs]
 
                 map_path = os.path.basename(_map.path)
-                
+
                 for c in self._controllers:  # Skip parallel due to a race condition on Windows.
                     c.save_map(map_path, _map.data(self._run_config))
 
@@ -390,52 +465,7 @@ class StarCraft2Env(MultiAgentEnv):
                 self.parallel.run((c.join_game, join) for c in self._controllers)
 
                 game_info = self._controllers[0].game_info()
-
-                map_info = game_info.start_raw
-                map_play_area_min = map_info.playable_area.p0
-                map_play_area_max = map_info.playable_area.p1
-                self.max_distance_x = map_play_area_max.x - map_play_area_min.x
-                self.max_distance_y = map_play_area_max.y - map_play_area_min.y
-                self.map_x = map_info.map_size.x
-                self.map_y = map_info.map_size.y
-
-
-                if map_info.pathing_grid.bits_per_pixel == 1:
-                    vals = np.array(list(map_info.pathing_grid.data)).reshape(
-                        self.map_x, int(self.map_y / 8)
-                    )
-                    self.pathing_grid = np.transpose(
-                        np.array(
-                            [
-                                [(b >> i) & 1 for b in row for i in range(7, -1, -1)]
-                                for row in vals
-                            ],
-                            dtype=bool,
-                        )
-                    )
-                else:
-                    self.pathing_grid = np.invert(
-                        np.flip(
-                            np.transpose(
-                                np.array(
-                                    list(map_info.pathing_grid.data), dtype=bool
-                                ).reshape(self.map_x, self.map_y)
-                            ),
-                            axis=1,
-                        )
-                    )
-
-                self.terrain_height = (
-                    np.flip(
-                        np.transpose(
-                            np.array(list(map_info.terrain_height.data)).reshape(
-                                self.map_x, self.map_y
-                            )
-                        ),
-                        1,
-                    )
-                    / 255
-                )
+                self._setup_map_info(game_info)
                 break
             except Exception as ex:
                 print(ex)
@@ -447,7 +477,89 @@ class StarCraft2Env(MultiAgentEnv):
                         p.close()
                 portspicker.return_ports(self.ports)
                 self.parallel.shutdown()
-        
+
+    def _setup_map_info(self, game_info):
+        """设置地图信息（两种模式共用）"""
+        map_info = game_info.start_raw
+        map_play_area_min = map_info.playable_area.p0
+        map_play_area_max = map_info.playable_area.p1
+        self.max_distance_x = map_play_area_max.x - map_play_area_min.x
+        self.max_distance_y = map_play_area_max.y - map_play_area_min.y
+        self.map_x = map_info.map_size.x
+        self.map_y = map_info.map_size.y
+
+        if map_info.pathing_grid.bits_per_pixel == 1:
+            vals = np.array(list(map_info.pathing_grid.data)).reshape(
+                self.map_x, int(self.map_y / 8)
+            )
+            self.pathing_grid = np.transpose(
+                np.array(
+                    [
+                        [(b >> i) & 1 for b in row for i in range(7, -1, -1)]
+                        for row in vals
+                    ],
+                    dtype=bool,
+                )
+            )
+        else:
+            self.pathing_grid = np.invert(
+                np.flip(
+                    np.transpose(
+                        np.array(
+                            list(map_info.pathing_grid.data), dtype=bool
+                        ).reshape(self.map_x, self.map_y)
+                    ),
+                    axis=1,
+                )
+            )
+
+        self.terrain_height = (
+                np.flip(
+                    np.transpose(
+                        np.array(list(map_info.terrain_height.data)).reshape(
+                            self.map_x, self.map_y
+                        )
+                    ),
+                    1,
+                )
+                / 255
+        )
+
+    def _validate_player_id(self, player_id):
+        if player_id == 0:
+            return
+        if player_id == 1:
+            if not self.use_script_opponent:
+                raise ValueError("player_id=1 requires use_script_opponent=True")
+            return
+        raise ValueError("player_id must be 0 or 1")
+
+    def _get_player_units(self, player_id):
+        self._validate_player_id(player_id)
+        if player_id == 0:
+            return self.agents, self.enemies
+        return self.enemies, self.agents
+
+    def _get_player_counts(self, player_id):
+        if player_id == 0:
+            return self.n_agents, self.n_enemies
+        self._validate_player_id(player_id)
+        return self.n_enemies, self.n_agents
+
+    def _get_player_shield_bits(self, player_id):
+        if player_id == 0:
+            return self.shield_bits_ally, self.shield_bits_enemy
+        self._validate_player_id(player_id)
+        return self.shield_bits_enemy, self.shield_bits_ally
+
+    def _get_player_abilities(self, player_id):
+        if player_id == 0:
+            return self._ability
+        self._validate_player_id(player_id)
+        return self.blue_ability
+
+    def _get_last_action(self, player_id):
+        return self.last_action if player_id == 0 else self.last_action_opponent
 
     def reset(self, test_idx=None):
         """Reset the environment. Required after each full episode.
@@ -469,18 +581,21 @@ class StarCraft2Env(MultiAgentEnv):
         self.defeat_counted = False
 
         self.last_action = np.zeros((self.n_agents, self.n_actions))
+        self.last_action_opponent = np.zeros((self.n_enemies, self.n_actions))
 
         if self.heuristic_ai:
             self.heuristic_targets = [None] * self.n_agents
 
         try:
-            
-            #obs = self.parallel.run(c.observe for c in self._controllers)
-
-            self._obs, self._ability = self._controllers[0].observe()
-        
-            self.blue_obs, self.blue_ability = self._controllers[1].observe()
-            self.init_units(test_idx)
+            if self.use_script_opponent:
+                # 脚本对手模式
+                self._obs, self._ability = self._controllers[0].observe()
+                self.blue_obs, self.blue_ability = self._controllers[1].observe()
+                self.init_units(test_idx)
+            else:
+                # Computer AI 模式：observe() 返回 (obs, abilities) tuple
+                self._obs, self._ability = self._controller.observe()
+                self.init_units_computer_mode()
         except (protocol.ProtocolError, protocol.ConnectionError):
             self.full_restart()
 
@@ -490,12 +605,14 @@ class StarCraft2Env(MultiAgentEnv):
                     60, "*"
                 )
             )
-        if test_idx == None:
-            self.dts_script_idx = self.bandit.select()
-        else:
-            self.dts_script_idx = test_idx % len(SCRIPT_DICT[self.map_name])
-        #self.dts_script_idx = random.choice(range(len(SCRIPT_DICT[self.map_name])))
-        self.dts_script = SCRIPT_DICT[self.map_name][self.dts_script_idx](self.map_name)
+
+        # 脚本对手模式才需要选择脚本
+        if self.use_script_opponent:
+            if test_idx == None:
+                self.dts_script_idx = self.bandit.select()
+            else:
+                self.dts_script_idx = test_idx % len(SCRIPT_DICT[self.map_name])
+            self.dts_script = SCRIPT_DICT[self.map_name][self.dts_script_idx](self.map_name)
 
         return self.get_obs(), self.get_state()
 
@@ -506,28 +623,38 @@ class StarCraft2Env(MultiAgentEnv):
         """
         try:
             self._kill_all_units()
-            #self._controllers[0].step(1)
-            self.parallel.run((c.step, 1) for c in self._controllers)
+            if self.use_script_opponent:
+                self.parallel.run((c.step, 1) for c in self._controllers)
+            else:
+                self._controller.step(2)
         except (protocol.ProtocolError, protocol.ConnectionError):
             self.full_restart()
 
     def full_restart(self):
         """Full restart. Closes the SC2 process and launches a new one."""
-        for c in self._controllers:
-            c.quit()
-        for p in self._sc2_procs:
-            p.close()
-        portspicker.return_ports(self.ports)
-        self.parallel.shutdown()
+        if self.use_script_opponent:
+            for c in self._controllers:
+                c.quit()
+            for p in self._sc2_procs:
+                p.close()
+            portspicker.return_ports(self.ports)
+            self.parallel.shutdown()
+        else:
+            self._sc2_proc.close()
 
         self._launch()
         self.force_restarts += 1
 
-    def step(self, actions):
+    def step(self, actions, opponent_actions=None):
         """A single environment step. Returns reward, terminated, info."""
         actions_int = [int(a) for a in actions]
 
         self.last_action = np.eye(self.n_actions)[np.array(actions_int)]
+        if opponent_actions is not None:
+            opponent_actions_int = [int(a) for a in opponent_actions]
+            self.last_action_opponent = np.eye(self.n_actions)[np.array(opponent_actions_int)]
+        else:
+            self.last_action_opponent = np.zeros((self.n_enemies, self.n_actions))
 
         # Collect individual actions
         sc_actions = []
@@ -536,44 +663,55 @@ class StarCraft2Env(MultiAgentEnv):
 
         for a_id, action in enumerate(actions_int):
             if not self.heuristic_ai:
-                sc_action = self.get_agent_action(a_id, action)
+                sc_action = self.get_agent_action(a_id, action, player_id=0)
                 if sc_action:
                     sc_actions.append(sc_action)
 
-        visible_matrix = self.get_fog_visibility_matrix()
-        
-        blue_sc_actions = self.dts_script.script(self.enemies, self.agents, self.blue_ability, visible_matrix, self._episode_steps)
-
         # Send action request
         req_actions = sc_pb.RequestAction(actions=sc_actions)
-        blue_req_actions = sc_pb.RequestAction(actions=blue_sc_actions)
 
-        all_actions = [req_actions, blue_req_actions]
-        try:
-            self.parallel.run((c.actions, a) for c, a in zip(self._controllers, all_actions))
-            
-            
-            #self._controllers[0].step(self._step_mul)
-           
-            self.parallel.run((c.step, self._step_mul) for c in self._controllers)
-            #obs = self.parallel.run(c.observe for c in self._controllers)
-            self._obs, self._ability = self._controllers[0].observe()
-            #[(u.tag, u.unit_type)for u in self._obs.observation.raw_data.units if u.owner==1]
+        if self.use_script_opponent:
+            if opponent_actions is None:
+                # 脚本对手模式：执行蓝方脚本动作
+                visible_matrix = self.get_fog_visibility_matrix()
+                blue_sc_actions = self.dts_script.script(self.enemies, self.agents, self.blue_ability, visible_matrix,
+                                                         self._episode_steps)
+            else:
+                blue_sc_actions = []
+                for a_id, action in enumerate(opponent_actions_int):
+                    sc_action = self.get_agent_action(a_id, action, player_id=1)
+                    if sc_action:
+                        blue_sc_actions.append(sc_action)
+            blue_req_actions = sc_pb.RequestAction(actions=blue_sc_actions)
 
-            self.blue_obs, self.blue_ability = self._controllers[1].observe()
-
-            #pdb.set_trace()
-
-        except (protocol.ProtocolError, protocol.ConnectionError):
-            self.full_restart()
-            return 0, True, {}
+            all_actions = [req_actions, blue_req_actions]
+            try:
+                self.parallel.run((c.actions, a) for c, a in zip(self._controllers, all_actions))
+                self.parallel.run((c.step, self._step_mul) for c in self._controllers)
+                self._obs, self._ability = self._controllers[0].observe()
+                self.blue_obs, self.blue_ability = self._controllers[1].observe()
+            except (protocol.ProtocolError, protocol.ConnectionError):
+                self.full_restart()
+                if opponent_actions is None:
+                    return 0, True, {}
+                return [0, 0], True, {}
+        else:
+            # Computer AI 模式：只执行红方动作，蓝方由内置 AI 控制
+            if opponent_actions is not None:
+                raise ValueError("opponent_actions is only supported when use_script_opponent=True")
+            try:
+                self._controller.actions(req_actions)
+                self._controller.step(self._step_mul)
+                self._obs, self._ability = self._controller.observe()
+            except (protocol.ProtocolError, protocol.ConnectionError):
+                self.full_restart()
+                return 0, True, {}
 
         self._total_steps += 1
         self._episode_steps += 1
 
         # Update units
         game_end_code = self.update_units()
-
 
         terminated = False
         reward = self.reward_battle()
@@ -609,7 +747,9 @@ class StarCraft2Env(MultiAgentEnv):
                     reward += self.reward_defeat
                 else:
                     reward = -1
-            self.bandit.update(self.dts_script_idx, -reward)
+            # 只在脚本对手模式下更新 bandit
+            if self.use_script_opponent:
+                self.bandit.update(self.dts_script_idx, -reward)
 
         elif self._episode_steps >= self.episode_limit:
             # Episode limit reached
@@ -628,20 +768,24 @@ class StarCraft2Env(MultiAgentEnv):
         if self.reward_scale:
             reward /= self.max_reward / self.reward_scale_rate
 
-        self.reward = reward
+        red_reward = reward
+        blue_reward = -red_reward
+        self.reward = red_reward
 
-        return reward, terminated, info
+        if opponent_actions is None:
+            return red_reward, terminated, info
+        return [red_reward, blue_reward], terminated, info
 
-    def get_agent_action(self, a_id, action):
+    def get_agent_action(self, a_id, action, player_id=0):
         """Construct the action for agent a_id."""
 
-        
-        avail_actions = self.get_avail_agent_actions(a_id)
+        avail_actions = self.get_avail_agent_actions(a_id, player_id)
         assert (
-            avail_actions[action] == 1
+                avail_actions[action] == 1
         ), "Agent {} cannot perform action {}".format(a_id, action)
 
-        unit = self.get_unit_by_id(a_id)
+        unit = self.get_unit_by_id(a_id, player_id)
+        allies, enemies = self._get_player_units(player_id)
         tag = unit.tag
         x = unit.pos.x
         y = unit.pos.y
@@ -717,22 +861,20 @@ class StarCraft2Env(MultiAgentEnv):
             # attack/heal units that are in range
             target_id = action - self.n_actions_no_attack
             if self.map_type == "MMM" and unit.unit_type == self.medivac_id:
-                target_unit = self.agents[target_id]
+                target_unit = allies[target_id]
                 action_name = "heal"
             else:
-                target_unit = self.enemies[target_id]
+                target_unit = enemies[target_id]
                 action_name = "attack"
 
             action_id = actions[action_name]
             target_tag = target_unit.tag
 
-            
-
             cmd = r_pb.ActionRawUnitCommand(
                 ability_id=action_id,
                 target_unit_tag=target_tag,
                 unit_tags=[tag],
-                
+
             )
 
             if self.debug:
@@ -743,19 +885,20 @@ class StarCraft2Env(MultiAgentEnv):
                 )
         else:
 
-            perform, ability_code, ability_range = self.agent_ability_dict[a_id]
+            ability_dict = self.agent_ability_dict[player_id]
+            perform, ability_code, ability_range = ability_dict[a_id]
             ability_range = math.ceil(ability_range / 2)
             # Heal / attack /stimpack on self
             if perform == 'self':
                 cmd = r_pb.ActionRawUnitCommand(
-                ability_id=ability_code,
-                target_world_space_pos=None,
-                unit_tags=[tag],
-                queue_command=False,
+                    ability_id=ability_code,
+                    target_world_space_pos=None,
+                    unit_tags=[tag],
+                    queue_command=False,
                 )
             elif perform == 'ally':
                 target_id = action - self.n_actions_no_attack - self.padding
-                target_tag = self.agents[target_id].tag
+                target_tag = allies[target_id].tag
 
                 cmd = r_pb.ActionRawUnitCommand(
                     ability_id=ability_code,
@@ -766,7 +909,7 @@ class StarCraft2Env(MultiAgentEnv):
 
             elif perform == 'enemy':
                 target_id = action - self.n_actions_no_attack - self.padding
-                target_tag = self.enemies[target_id].tag
+                target_tag = enemies[target_id].tag
                 cmd = r_pb.ActionRawUnitCommand(
                     ability_id=ability_code,
                     target_unit_tag=target_tag,
@@ -777,35 +920,34 @@ class StarCraft2Env(MultiAgentEnv):
                 target_id = action - self.n_actions_no_attack - self.padding
                 if target_id == 0:
                     target_x, target_y = x, y
-                elif target_id == 1:    # North
+                elif target_id == 1:  # North
                     target_x, target_y = x, y + ability_range
-                elif target_id == 2:    # NorthEast
-                    target_x, target_y = x + ability_range/2, y + ability_range/2
-                elif target_id == 3:    # East
+                elif target_id == 2:  # NorthEast
+                    target_x, target_y = x + ability_range / 2, y + ability_range / 2
+                elif target_id == 3:  # East
                     target_x, target_y = x + ability_range, y
-                elif target_id == 4:    # SouthEast
-                    target_x, target_y = x + ability_range/2, y - ability_range/2
-                elif target_id == 5:    # South
-                    target_x, target_y = x, y - ability_range/2
-                elif target_id == 6:    # SouthWest
-                    target_x, target_y = x - ability_range/2, y - ability_range/2
-                elif target_id == 7:    # East
+                elif target_id == 4:  # SouthEast
+                    target_x, target_y = x + ability_range / 2, y - ability_range / 2
+                elif target_id == 5:  # South
+                    target_x, target_y = x, y - ability_range / 2
+                elif target_id == 6:  # SouthWest
+                    target_x, target_y = x - ability_range / 2, y - ability_range / 2
+                elif target_id == 7:  # East
                     target_x, target_y = x - ability_range, y
-                elif target_id == 8:    # NorthEast
-                    target_x, target_y = x - ability_range/2, y + ability_range/2
-        
+                elif target_id == 8:  # NorthEast
+                    target_x, target_y = x - ability_range / 2, y + ability_range / 2
+
                 cmd = r_pb.ActionRawUnitCommand(
                     ability_id=ability_code,
                     target_world_space_pos=sc_common.Point2D(
                         x=target_x, y=target_y
                     ),
                     unit_tags=[tag],
-                    
+
                 )
 
         sc_action = sc_pb.Action(action_raw=r_pb.ActionRaw(unit_command=cmd))
         return sc_action
-
 
     def reward_battle(self):
         """Reward function when self.reward_spare==False.
@@ -829,8 +971,8 @@ class StarCraft2Env(MultiAgentEnv):
             if not self.death_tracker_ally[al_id]:
                 # did not die so far
                 prev_health = (
-                    self.previous_ally_units[al_id].health
-                    + self.previous_ally_units[al_id].shield
+                        self.previous_ally_units[al_id].health
+                        + self.previous_ally_units[al_id].shield
                 )
                 if al_unit.health == 0:
                     # just died
@@ -841,14 +983,14 @@ class StarCraft2Env(MultiAgentEnv):
                 else:
                     # still alive
                     delta_ally += neg_scale * (
-                        prev_health - al_unit.health - al_unit.shield
+                            prev_health - al_unit.health - al_unit.shield
                     )
 
         for e_id, e_unit in self.enemies.items():
             if not self.death_tracker_enemy[e_id]:
                 prev_health = (
-                    self.previous_enemy_units[e_id].health
-                    + self.previous_enemy_units[e_id].shield
+                        self.previous_enemy_units[e_id].health
+                        + self.previous_enemy_units[e_id].shield
                 )
                 if e_unit.health == 0:
                     self.death_tracker_enemy[e_id] = 1
@@ -975,7 +1117,140 @@ class StarCraft2Env(MultiAgentEnv):
         ]
         return vals
 
-    def get_obs_agent(self, agent_id):
+    def _build_obs_components(self, agent_id, player_id):
+        unit = self.get_unit_by_id(agent_id, player_id)
+        allies, enemies = self._get_player_units(player_id)
+        n_allies, _ = self._get_player_counts(player_id)
+        shield_bits_ally, shield_bits_enemy = self._get_player_shield_bits(player_id)
+        last_action = self._get_last_action(player_id)
+
+        move_feats_dim = self.get_obs_move_feats_size()
+        enemy_feats_dim = self.get_obs_enemy_feats_size(player_id)
+        ally_feats_dim = self.get_obs_ally_feats_size(player_id)
+        own_feats_dim = self.get_obs_own_feats_size(player_id)
+
+        move_feats = np.zeros(move_feats_dim, dtype=np.float32)
+        enemy_feats = np.zeros(enemy_feats_dim, dtype=np.float32)
+        ally_feats = np.zeros(ally_feats_dim, dtype=np.float32)
+        own_feats = np.zeros(own_feats_dim, dtype=np.float32)
+
+        avail_actions = self.get_avail_agent_actions(agent_id, player_id)
+
+        if unit.health > 0:  # otherwise dead, return all zeros
+            x = unit.pos.x
+            y = unit.pos.y
+            sight_range = self.unit_sight_range(agent_id)
+
+            # Movement features
+            for m in range(self.n_actions_move):
+                move_feats[m] = avail_actions[m + 2]
+
+            ind = self.n_actions_move
+
+            if self.obs_pathing_grid:
+                move_feats[
+                    ind: ind + self.n_obs_pathing  # noqa
+                ] = self.get_surrounding_pathing(unit)
+                ind += self.n_obs_pathing
+
+            if self.obs_terrain_height:
+                move_feats[ind:] = self.get_surrounding_height(unit)
+
+            # Enemy features
+            for e_id, e_unit in enemies.items():
+                e_x = e_unit.pos.x
+                e_y = e_unit.pos.y
+                dist = self.distance(x, y, e_x, e_y)
+
+                if (
+                        dist < sight_range and e_unit.health > 0
+                ):  # visible and alive
+                    # Sight range > shoot range
+                    enemy_feats[e_id, 0] = avail_actions[
+                        self.n_actions_no_attack + e_id
+                        ]  # available
+                    enemy_feats[e_id, 1] = dist / sight_range  # distance
+                    enemy_feats[e_id, 2] = (
+                                                   e_x - x
+                                           ) / sight_range  # relative X
+                    enemy_feats[e_id, 3] = (
+                                                   e_y - y
+                                           ) / sight_range  # relative Y
+
+                    ind = 4
+                    if self.obs_all_health:
+                        enemy_feats[e_id, ind] = (
+                                e_unit.health / e_unit.health_max
+                        )  # health
+                        ind += 1
+                        if shield_bits_enemy > 0:
+                            max_shield = self.unit_max_shield(e_unit)
+                            enemy_feats[e_id, ind] = (
+                                    e_unit.shield / max_shield
+                            )  # shield
+                            ind += 1
+
+                    if self.unit_type_bits > 0:
+                        type_id = self.get_unit_type_id(e_unit, False)
+                        enemy_feats[e_id, ind + type_id] = 1  # unit type
+
+            # Ally features
+            al_ids = [
+                al_id for al_id in range(n_allies) if al_id != agent_id
+            ]
+            for i, al_id in enumerate(al_ids):
+
+                al_unit = self.get_unit_by_id(al_id, player_id)
+                al_x = al_unit.pos.x
+                al_y = al_unit.pos.y
+                dist = self.distance(x, y, al_x, al_y)
+
+                if (
+                        dist < sight_range and al_unit.health > 0
+                ):  # visible and alive
+                    ally_feats[i, 0] = 1  # visible
+                    ally_feats[i, 1] = dist / sight_range  # distance
+                    ally_feats[i, 2] = (al_x - x) / sight_range  # relative X
+                    ally_feats[i, 3] = (al_y - y) / sight_range  # relative Y
+
+                    ind = 4
+                    if self.obs_all_health:
+                        ally_feats[i, ind] = (
+                                al_unit.health / al_unit.health_max
+                        )  # health
+                        ind += 1
+                        if shield_bits_ally > 0:
+                            max_shield = self.unit_max_shield(al_unit)
+                            ally_feats[i, ind] = (
+                                    al_unit.shield / max_shield
+                            )  # shield
+                            ind += 1
+
+                    if self.unit_type_bits > 0:
+                        type_id = self.get_unit_type_id(al_unit, True)
+                        ally_feats[i, ind + type_id] = 1
+                        ind += self.unit_type_bits
+
+                    if self.obs_last_action:
+                        ally_feats[i, ind:] = last_action[al_id]
+
+            # Own features
+            ind = 0
+            if self.obs_own_health:
+                own_feats[ind] = unit.health / unit.health_max
+                ind += 1
+                if shield_bits_ally > 0:
+                    max_shield = self.unit_max_shield(unit)
+                    own_feats[ind] = unit.shield / max_shield
+                    ind += 1
+
+            if self.unit_type_bits > 0:
+                type_id = self.get_unit_type_id(unit, True)
+                own_feats[ind + type_id] = 1
+
+        return move_feats, enemy_feats, ally_feats, own_feats, avail_actions
+
+    def get_obs_agent(self, agent_id, player_id=0):
         """Returns observation for agent_id. The observation is composed of:
 
         - agent movement features (where it can move to, height information
@@ -1003,130 +1278,20 @@ class StarCraft2Env(MultiAgentEnv):
         NOTE: Agents should have access only to their local observations
         during decentralised execution.
         """
-        unit = self.get_unit_by_id(agent_id)
+        move_feats, enemy_feats, ally_feats, own_feats, avail_actions = (
+            self._build_obs_components(agent_id, player_id)
+        )
 
-        move_feats_dim = self.get_obs_move_feats_size()
-        enemy_feats_dim = self.get_obs_enemy_feats_size()
-        ally_feats_dim = self.get_obs_ally_feats_size()
-        own_feats_dim = self.get_obs_own_feats_size()
-
-        move_feats = np.zeros(move_feats_dim, dtype=np.float32)
-        enemy_feats = np.zeros(enemy_feats_dim, dtype=np.float32)
-        ally_feats = np.zeros(ally_feats_dim, dtype=np.float32)
-        own_feats = np.zeros(own_feats_dim, dtype=np.float32)
-
-        if unit.health > 0:  # otherwise dead, return all zeros
-            x = unit.pos.x
-            y = unit.pos.y
-            sight_range = self.unit_sight_range(agent_id)
-
-            # Movement features
-            avail_actions = self.get_avail_agent_actions(agent_id)
-            for m in range(self.n_actions_move):
-                move_feats[m] = avail_actions[m + 2]
-
-            ind = self.n_actions_move
-
-            if self.obs_pathing_grid:
-                move_feats[
-                    ind : ind + self.n_obs_pathing  # noqa
-                ] = self.get_surrounding_pathing(unit)
-                ind += self.n_obs_pathing
-
-            if self.obs_terrain_height:
-                move_feats[ind:] = self.get_surrounding_height(unit)
-
-            # Enemy features
-            for e_id, e_unit in self.enemies.items():
-                e_x = e_unit.pos.x
-                e_y = e_unit.pos.y
-                dist = self.distance(x, y, e_x, e_y)
-
-                if (
-                    dist < sight_range and e_unit.health > 0
-                ):  # visible and alive
-                    # Sight range > shoot range
-                    enemy_feats[e_id, 0] = avail_actions[
-                        self.n_actions_no_attack + e_id
-                    ]  # available
-                    enemy_feats[e_id, 1] = dist / sight_range  # distance
-                    enemy_feats[e_id, 2] = (
-                        e_x - x
-                    ) / sight_range  # relative X
-                    enemy_feats[e_id, 3] = (
-                        e_y - y
-                    ) / sight_range  # relative Y
-
-                    ind = 4
-                    if self.obs_all_health:
-                        enemy_feats[e_id, ind] = (
-                            e_unit.health / e_unit.health_max
-                        )  # health
-                        ind += 1
-                        if self.shield_bits_enemy > 0:
-                            max_shield = self.unit_max_shield(e_unit)
-                            enemy_feats[e_id, ind] = (
-                                e_unit.shield / max_shield
-                            )  # shield
-                            ind += 1
-
-                    if self.unit_type_bits > 0:
-                        type_id = self.get_unit_type_id(e_unit, False)
-                        enemy_feats[e_id, ind + type_id] = 1  # unit type
-
-            # Ally features
-            al_ids = [
-                al_id for al_id in range(self.n_agents) if al_id != agent_id
-            ]
-            for i, al_id in enumerate(al_ids):
-
-                al_unit = self.get_unit_by_id(al_id)
-                al_x = al_unit.pos.x
-                al_y = al_unit.pos.y
-                dist = self.distance(x, y, al_x, al_y)
-
-                if (
-                    dist < sight_range and al_unit.health > 0
-                ):  # visible and alive
-                    ally_feats[i, 0] = 1  # visible
-                    ally_feats[i, 1] = dist / sight_range  # distance
-                    ally_feats[i, 2] = (al_x - x) / sight_range  # relative X
-                    ally_feats[i, 3] = (al_y - y) / sight_range  # relative Y
-
-                    ind = 4
-                    if self.obs_all_health:
-                        ally_feats[i, ind] = (
-                            al_unit.health / al_unit.health_max
-                        )  # health
-                        ind += 1
-                        if self.shield_bits_ally > 0:
-                            max_shield = self.unit_max_shield(al_unit)
-                            ally_feats[i, ind] = (
-                                al_unit.shield / max_shield
-                            )  # shield
-                            ind += 1
-
-                    if self.unit_type_bits > 0:
-                        type_id = self.get_unit_type_id(al_unit, True)
-                        ally_feats[i, ind + type_id] = 1
-                        ind += self.unit_type_bits
-
-                    if self.obs_last_action:
-                        ally_feats[i, ind:] = self.last_action[al_id]
-
-            # Own features
-            ind = 0
-            if self.obs_own_health:
-                own_feats[ind] = unit.health / unit.health_max
-                ind += 1
-                if self.shield_bits_ally > 0:
-                    max_shield = self.unit_max_shield(unit)
-                    own_feats[ind] = unit.shield / max_shield
-                    ind += 1
-
-            if self.unit_type_bits > 0:
-                type_id = self.get_unit_type_id(unit, True)
-                own_feats[ind + type_id] = 1
+        if self.obs_return_dict:
+            obs_dict = {
+                "move_feats": move_feats,
+                "enemy_feats": enemy_feats,
+                "ally_feats": ally_feats,
+                "own_feats": own_feats,
+            }
+            if self.obs_timestep_number:
+                obs_dict["timestep"] = self._episode_steps / self.episode_limit
+            return obs_dict
 
         agent_obs = np.concatenate(
             (
@@ -1146,7 +1311,7 @@ class StarCraft2Env(MultiAgentEnv):
             logging.debug("Obs Agent: {}".format(agent_id).center(60, "-"))
             logging.debug(
                 "Avail. actions {}".format(
-                    self.get_avail_agent_actions(agent_id)
+                    self.get_avail_agent_actions(agent_id, player_id)
                 )
             )
             logging.debug("Move feats {}".format(move_feats))
@@ -1156,28 +1321,29 @@ class StarCraft2Env(MultiAgentEnv):
 
         return agent_obs
 
-    def get_obs(self):
+    def get_obs(self, player_id=0):
         """Returns all agent observations in a list.
         NOTE: Agents should have access only to their local observations
         during decentralised execution.
         """
-        agents_obs = [self.get_obs_agent(i) for i in range(self.n_agents)]
+        n_allies, _ = self._get_player_counts(player_id)
+        agents_obs = [self.get_obs_agent(i, player_id) for i in range(n_allies)]
         return agents_obs
 
     def get_opponent_strategy_id(self):
         return self.dts_script_idx
 
-    def get_state(self):
+    def get_state(self, player_id=0, agent_id=None):
         """Returns the global state.
         NOTE: This functon should not be used during decentralised execution.
         """
         if self.obs_instead_of_state:
-            obs_concat = np.concatenate(self.get_obs(), axis=0).astype(
+            obs_concat = np.concatenate(self.get_obs(player_id), axis=0).astype(
                 np.float32
             )
             return obs_concat
 
-        state_dict = self.get_state_dict()
+        state_dict = self.get_state_dict(player_id, agent_id)
 
         state = np.append(
             state_dict["allies"].flatten(), state_dict["enemies"].flatten()
@@ -1194,7 +1360,9 @@ class StarCraft2Env(MultiAgentEnv):
             logging.debug("Ally state {}".format(state_dict["allies"]))
             logging.debug("Enemy state {}".format(state_dict["enemies"]))
             if self.state_last_action:
-                logging.debug("Last actions {}".format(self.last_action))
+                logging.debug(
+                    "Last actions {}".format(self._get_last_action(player_id))
+                )
 
         return state
 
@@ -1204,78 +1372,94 @@ class StarCraft2Env(MultiAgentEnv):
     def get_enemy_num_attributes(self):
         return len(self.enemy_state_attr_names)
 
-    def get_state_dict(self):
+    def get_state_dict(self, player_id=0, agent_id=None):
         """Returns the global state as a dictionary.
 
         - allies: numpy array containing agents and their attributes
         - enemies: numpy array containing enemies and their attributes
         - last_action: numpy array of previous actions for each agent
         - timestep: current no. of steps divided by total no. of steps
+        - agent_id: if set, state is centered on that agent's position
 
         NOTE: This function should not be used during decentralised execution.
         """
 
-        # number of features equals the number of attribute names
-        nf_al = self.get_ally_num_attributes()
-        nf_en = self.get_enemy_num_attributes()
+        allies, enemies = self._get_player_units(player_id)
+        shield_bits_ally, shield_bits_enemy = self._get_player_shield_bits(player_id)
 
-        ally_state = np.zeros((self.n_agents, nf_al))
-        enemy_state = np.zeros((self.n_enemies, nf_en))
+        nf_al = 4 + shield_bits_ally + self.unit_type_bits
+        nf_en = 3 + shield_bits_enemy + self.unit_type_bits
+
+        if self.pad_to_max_units:
+            n_allies = self.max_n_agents
+            n_enemies = self.max_n_agents
+        else:
+            n_allies, n_enemies = self._get_player_counts(player_id)
+
+        ally_state = np.zeros((n_allies, nf_al))
+        enemy_state = np.zeros((n_enemies, nf_en))
 
         center_x = self.map_x / 2
         center_y = self.map_y / 2
+        if agent_id is not None:
+            n_allies, _ = self._get_player_counts(player_id)
+            if agent_id < 0 or agent_id >= n_allies:
+                raise ValueError("agent_id out of range for player_id")
+            center_unit = self.get_unit_by_id(agent_id, player_id)
+            center_x = center_unit.pos.x
+            center_y = center_unit.pos.y
 
-        for al_id, al_unit in self.agents.items():
+        for al_id, al_unit in allies.items():
             if al_unit.health > 0:
                 x = al_unit.pos.x
                 y = al_unit.pos.y
                 max_cd = self.unit_max_cooldown(al_unit)
 
                 ally_state[al_id, 0] = (
-                    al_unit.health / al_unit.health_max
+                        al_unit.health / al_unit.health_max
                 )  # health
                 if (
-                    self.map_type == "MMM"
-                    and al_unit.unit_type == self.medivac_id
+                        self.map_type == "MMM"
+                        and al_unit.unit_type == self.medivac_id
                 ):
                     ally_state[al_id, 1] = al_unit.energy / max_cd  # energy
                 else:
                     ally_state[al_id, 1] = (
-                        al_unit.weapon_cooldown / max_cd
+                            al_unit.weapon_cooldown / max_cd
                     )  # cooldown
                 ally_state[al_id, 2] = (
-                    x - center_x
-                ) / self.max_distance_x  # relative X
+                                               x - center_x
+                                       ) / self.max_distance_x  # relative X
                 ally_state[al_id, 3] = (
-                    y - center_y
-                ) / self.max_distance_y  # relative Y
+                                               y - center_y
+                                       ) / self.max_distance_y  # relative Y
 
-                if self.shield_bits_ally > 0:
+                if shield_bits_ally > 0:
                     max_shield = self.unit_max_shield(al_unit)
                     ally_state[al_id, 4] = (
-                        al_unit.shield / max_shield
+                            al_unit.shield / max_shield
                     )  # shield
 
                 if self.unit_type_bits > 0:
                     type_id = self.get_unit_type_id(al_unit, True)
                     ally_state[al_id, type_id - self.unit_type_bits] = 1
 
-        for e_id, e_unit in self.enemies.items():
+        for e_id, e_unit in enemies.items():
             if e_unit.health > 0:
                 x = e_unit.pos.x
                 y = e_unit.pos.y
 
                 enemy_state[e_id, 0] = (
-                    e_unit.health / e_unit.health_max
+                        e_unit.health / e_unit.health_max
                 )  # health
                 enemy_state[e_id, 1] = (
-                    x - center_x
-                ) / self.max_distance_x  # relative X
+                                               x - center_x
+                                       ) / self.max_distance_x  # relative X
                 enemy_state[e_id, 2] = (
-                    y - center_y
-                ) / self.max_distance_y  # relative Y
+                                               y - center_y
+                                       ) / self.max_distance_y  # relative Y
 
-                if self.shield_bits_enemy > 0:
+                if shield_bits_enemy > 0:
                     max_shield = self.unit_max_shield(e_unit)
                     enemy_state[e_id, 3] = e_unit.shield / max_shield  # shield
 
@@ -1286,44 +1470,58 @@ class StarCraft2Env(MultiAgentEnv):
         state = {"allies": ally_state, "enemies": enemy_state}
 
         if self.state_last_action:
-            state["last_action"] = self.last_action
+            last_action = self._get_last_action(player_id)
+            if self.pad_to_max_units:
+                padded = np.zeros((self.max_n_agents, self.n_actions))
+                padded[: last_action.shape[0]] = last_action
+                state["last_action"] = padded
+            else:
+                state["last_action"] = last_action
         if self.state_timestep_number:
             state["timestep"] = self._episode_steps / self.episode_limit
 
         return state
 
-    def get_obs_enemy_feats_size(self):
+    def get_obs_enemy_feats_size(self, player_id=0):
         """Returns the dimensions of the matrix containing enemy features.
         Size is n_enemies x n_features.
         """
         nf_en = 4 + self.unit_type_bits
+        _, shield_bits_enemy = self._get_player_shield_bits(player_id)
 
         if self.obs_all_health:
-            nf_en += 1 + self.shield_bits_enemy
+            nf_en += 1 + shield_bits_enemy
 
-        return self.n_enemies, nf_en
+        if self.pad_to_max_units:
+            return self.max_n_agents, nf_en
+        _, n_enemies = self._get_player_counts(player_id)
+        return n_enemies, nf_en
 
-    def get_obs_ally_feats_size(self):
+    def get_obs_ally_feats_size(self, player_id=0):
         """Returns the dimensions of the matrix containing ally features.
         Size is n_allies x n_features.
         """
         nf_al = 4 + self.unit_type_bits
+        shield_bits_ally, _ = self._get_player_shield_bits(player_id)
 
         if self.obs_all_health:
-            nf_al += 1 + self.shield_bits_ally
+            nf_al += 1 + shield_bits_ally
 
         if self.obs_last_action:
             nf_al += self.n_actions
+        if self.pad_to_max_units:
+            return self.max_n_agents, nf_al
+        n_allies, _ = self._get_player_counts(player_id)
+        return n_allies - 1, nf_al
 
-        return self.n_agents - 1, nf_al
-
-    def get_obs_own_feats_size(self):
+    def get_obs_own_feats_size(self, player_id=0):
         """
         Returns the size of the vector containing the agents' own features.
         """
         own_feats = self.unit_type_bits
+        shield_bits_ally, _ = self._get_player_shield_bits(player_id)
         if self.obs_own_health:
-            own_feats += 1 + self.shield_bits_ally
+            own_feats += 1 + shield_bits_ally
         if self.obs_timestep_number:
             own_feats += 1
 
@@ -1341,51 +1539,63 @@ class StarCraft2Env(MultiAgentEnv):
 
         return move_feats
 
-    def get_obs_size(self):
+    def get_obs_size(self, player_id=0):
         """Returns the size of the observation."""
-        own_feats = self.get_obs_own_feats_size()
+        own_feats = self.get_obs_own_feats_size(player_id)
         move_feats = self.get_obs_move_feats_size()
 
-        n_enemies, n_enemy_feats = self.get_obs_enemy_feats_size()
-        n_allies, n_ally_feats = self.get_obs_ally_feats_size()
+        n_enemies, n_enemy_feats = self.get_obs_enemy_feats_size(player_id)
+        n_allies, n_ally_feats = self.get_obs_ally_feats_size(player_id)
 
         enemy_feats = n_enemies * n_enemy_feats
         ally_feats = n_allies * n_ally_feats
 
         return move_feats + enemy_feats + ally_feats + own_feats
 
-    def get_state_size(self):
+    def get_state_size(self, player_id=0):
         """Returns the size of the global state."""
         if self.obs_instead_of_state:
-            return self.get_obs_size() * self.n_agents
+            n_allies, _ = self._get_player_counts(player_id)
+            return self.get_obs_size(player_id) * n_allies
 
-        nf_al = 4 + self.shield_bits_ally + self.unit_type_bits
-        nf_en = 3 + self.shield_bits_enemy + self.unit_type_bits
+        shield_bits_ally, shield_bits_enemy = self._get_player_shield_bits(player_id)
+        nf_al = 4 + shield_bits_ally + self.unit_type_bits
+        nf_en = 3 + shield_bits_enemy + self.unit_type_bits
 
-        enemy_state = self.n_enemies * nf_en
-        ally_state = self.n_agents * nf_al
+        if self.pad_to_max_units:
+            n_allies = self.max_n_agents
+            n_enemies = self.max_n_agents
+        else:
+            n_allies, n_enemies = self._get_player_counts(player_id)
+
+        enemy_state = n_enemies * nf_en
+        ally_state = n_allies * nf_al
 
         size = enemy_state + ally_state
 
         if self.state_last_action:
-            size += self.n_agents * self.n_actions
+            if self.pad_to_max_units:
+                size += self.max_n_agents * self.n_actions
+            else:
+                n_allies, _ = self._get_player_counts(player_id)
+                size += n_allies * self.n_actions
         if self.state_timestep_number:
             size += 1
 
         return size
 
     def get_fog_visibility_matrix(self):
-
+        """获取战争迷雾下的可见单位矩阵（仅在脚本对手模式下使用）"""
         visible = {}
-        visible['red'] = [u.tag for u in self._obs.observation.raw_data.units if u.owner==2 and u.health>0]
-        visible['blue'] = [u.tag for u in self.blue_obs.observation.raw_data.units if u.owner==1 and u.health>0]
+        visible['red'] = [u.tag for u in self._obs.observation.raw_data.units if u.owner == 2 and u.health > 0]
+        if self.use_script_opponent and hasattr(self, 'blue_obs'):
+            visible['blue'] = [u.tag for u in self.blue_obs.observation.raw_data.units if u.owner == 1 and u.health > 0]
+        else:
+            # Computer AI 模式下，蓝方也使用同一视角
+            visible['blue'] = [u.tag for u in self._obs.observation.raw_data.units if u.owner == 1 and u.health > 0]
         return visible
 
-
-        # Find 
-
-
-
+        # Find
 
     def get_visibility_matrix(self):
         """Returns a boolean numpy array of dimensions
@@ -1432,50 +1642,53 @@ class StarCraft2Env(MultiAgentEnv):
 
     def get_unit_type_id(self, unit, ally):
         """Returns the ID of unit type in the given scenario."""
-        # use default SC2 unit types
-        if self.map_type == "stalkers_and_zealots":
-            # id(Stalker) = 74, id(Zealot) = 73
-            # Notice that one-hot zealot unit type in enemy_obs will be [1, 0] but [0, 1] in ally_obs
-            # If you want to align the enemy unit type with the ally's, uncomment the following lines
-            # if unit.unit_type == 74:
-            #     type_id = 0
-            # else:
-            #     type_id = 1
-            type_id = unit.unit_type - 73
-        elif self.map_type == "colossi_stalkers_zealots":
-            # id(Stalker) = 74, id(Zealot) = 73, id(Colossus) = 4
-            if unit.unit_type == 4:
-                type_id = 0
-            elif unit.unit_type == 74:
-                type_id = 1
+        # Computer AI 模式下友方单位使用自定义类型 ID，需要特殊处理
+        if not self.use_script_opponent and ally:
+            # 使用相对于 _min_unit_type 的偏移量（与原版 SMAC 相同）
+            type_id = unit.unit_type - self._min_unit_type
+        else:
+            # 脚本对手模式或敌方单位：使用标准 SC2 单位类型映射
+            if self.map_type == "stalkers_and_zealots":
+                # id(Stalker) = 74, id(Zealot) = 73
+                type_id = unit.unit_type - 73
+            elif self.map_type == "colossi_stalkers_zealots":
+                # id(Stalker) = 74, id(Zealot) = 73, id(Colossus) = 4
+                if unit.unit_type == 4:
+                    type_id = 0
+                elif unit.unit_type == 74:
+                    type_id = 1
+                else:
+                    type_id = 2
+            elif self.map_type == "bane":
+                # id(Baneling) = 9
+                if unit.unit_type == 9:
+                    type_id = 0
+                else:
+                    type_id = 1
+            elif self.map_type == "MMM":
+                # id(Marauder) = 51, id(Marine) = 48, id(Medivac) = 54
+                if unit.unit_type == 51:
+                    type_id = 0
+                elif unit.unit_type == 48:
+                    type_id = 1
+                else:
+                    type_id = 2
+            elif self.map_type == 'void_ray':
+                if unit.unit_type == 80:
+                    type_id = 0
+            elif self.map_type == 'hellion':
+                if unit.unit_type == 53:
+                    type_id = 0
             else:
-                type_id = 2
-        elif self.map_type == "bane":
-            # id(Baneling) = 9
-            if unit.unit_type == 9:
-                type_id = 0
-            else:
-                type_id = 1
-        elif self.map_type == "MMM":
-            # id(Marauder) = 51, id(Marine) = 48, id(Medivac) = 54
-            if unit.unit_type == 51:
-                type_id = 0
-            elif unit.unit_type == 48:
-                type_id = 1
-            else:
-                type_id = 2
-        elif self.map_type == 'void_ray':
-            if unit.unit_type == 80:
-                type_id = 0
-        elif self.map_type == 'hellion':
-            if unit.unit_type == 53:
-                type_id = 0
+                # 默认：使用相对于 _min_unit_type 的偏移量
+                type_id = unit.unit_type - self._min_unit_type
 
         return type_id
 
-    def get_avail_agent_actions(self, agent_id):
+    def get_avail_agent_actions(self, agent_id, player_id=0):
         """Returns the available actions for agent_id."""
-        unit = self.get_unit_by_id(agent_id)
+        unit = self.get_unit_by_id(agent_id, player_id)
+        allies, enemies = self._get_player_units(player_id)
         if unit.health > 0:
             # cannot choose no-op when alive
             avail_actions = [0] * self.n_actions
@@ -1496,12 +1709,12 @@ class StarCraft2Env(MultiAgentEnv):
             # Can attack only alive units that are alive in the shooting range
             shoot_range = self.unit_shoot_range(agent_id)
 
-            target_items = self.enemies.items()
+            target_items = enemies.items()
             if self.map_type == "MMM" and unit.unit_type == self.medivac_id:
                 # Medivacs cannot heal themselves or other flying units
                 target_items = [
                     (t_id, t_unit)
-                    for (t_id, t_unit) in self.agents.items()
+                    for (t_id, t_unit) in allies.items()
                     if t_unit.unit_type != self.medivac_id
                 ]
 
@@ -1512,20 +1725,28 @@ class StarCraft2Env(MultiAgentEnv):
                     )
                     if dist <= shoot_range:
                         avail_actions[t_id + self.n_actions_no_attack] = 1
-            
+
             # Get ability type (attack self, attack enemy, heal allies)
             if self.use_ability:
-                for abil in self._ability:
-                    
+                abilities = self._get_player_abilities(player_id)
+                ability_dict = self.agent_ability_dict[player_id]
+                if abilities is None:
+                    return avail_actions
+                for abil in abilities:
+
                     if abil.unit_tag == unit.tag:
 
                         for a in abil.abilities:
                             if a.ability_id in self.ability_dict:
-                            
                                 perform, ability_code, range = self.ability_dict[a.ability_id]
-                                self.agent_ability_dict[agent_id] = (perform, ability_code, range)
-                                
-                                avail_actions[self.n_actions_no_attack + self.padding:] = avail_ability(unit, self.agents, self.enemies, a.ability_id, self.map_x, self.map_y)
+                                ability_dict[agent_id] = (perform, ability_code, range)
+
+                                avail_actions[self.n_actions_no_attack + self.padding:] = avail_ability(unit,
+                                                                                                        allies,
+                                                                                                        enemies,
+                                                                                                        a.ability_id,
+                                                                                                        self.map_x,
+                                                                                                        self.map_y)
                                 break
 
             return avail_actions
@@ -1534,11 +1755,12 @@ class StarCraft2Env(MultiAgentEnv):
             # only no-op allowed
             return [1] + [0] * (self.n_actions - 1)
 
-    def get_avail_actions(self):
+    def get_avail_actions(self, player_id=0):
         """Returns the available actions of all agents in a list."""
         avail_actions = []
-        for agent_id in range(self.n_agents):
-            avail_agent = self.get_avail_agent_actions(agent_id)
+        n_allies, _ = self._get_player_counts(player_id)
+        for agent_id in range(n_allies):
+            avail_agent = self.get_avail_agent_actions(agent_id, player_id)
             avail_actions.append(avail_agent)
         return avail_actions
 
@@ -1547,9 +1769,14 @@ class StarCraft2Env(MultiAgentEnv):
         if self.renderer is not None:
             self.renderer.close()
             self.renderer = None
-        for p in self._sc2_procs:
-            if p:
-                p.close()
+        if self.use_script_opponent:
+            if self._sc2_procs:
+                for p in self._sc2_procs:
+                    if p:
+                        p.close()
+        else:
+            if self._sc2_proc:
+                self._sc2_proc.close()
 
     def seed(self):
         """Returns the random seed used by the environment."""
@@ -1561,20 +1788,22 @@ class StarCraft2Env(MultiAgentEnv):
 
             self.renderer = StarCraft2Renderer(self, mode)
         assert (
-            mode == self.renderer.mode
+                mode == self.renderer.mode
         ), "mode must be consistent across render calls"
         return self.renderer.render(mode)
 
     def _kill_all_units(self):
         """Kill all units on the map."""
         units_alive = [
-            unit.tag for unit in self.agents.values() if unit.health > 0
-        ] + [unit.tag for unit in self.enemies.values() if unit.health > 0]
+                          unit.tag for unit in self.agents.values() if unit.health > 0
+                      ] + [unit.tag for unit in self.enemies.values() if unit.health > 0]
         debug_command = [
             d_pb.DebugCommand(kill_unit=d_pb.DebugKillUnit(tag=units_alive))
         ]
-        self._controllers[0].debug(debug_command)
-        #self.parallel.run((c.debug, debug_command) for c in self._controllers)
+        if self.use_script_opponent:
+            self._controllers[0].debug(debug_command)
+        else:
+            self._controller.debug(debug_command)
 
     def init_units(self, test_idx=None):
         """Initialise the units."""
@@ -1617,8 +1846,7 @@ class StarCraft2Env(MultiAgentEnv):
             for eu in sorted_enemy_units:
                 self.enemies[len(self.enemies)] = eu
                 if self._episode_count == 0:
-                    self.max_reward += eu.health_max + eu.shield_max 
-
+                    self.max_reward += eu.health_max + eu.shield_max
 
             if self._episode_count == 0:
                 min_unit_type = min(
@@ -1630,26 +1858,87 @@ class StarCraft2Env(MultiAgentEnv):
             all_enemies_created = len(self.enemies) == self.n_enemies
 
             self._unit_types = [
-                unit.unit_type for unit in ally_units_sorted
-            ] + [
-                unit.unit_type for unit in sorted_enemy_units
-            ]
+                                   unit.unit_type for unit in ally_units_sorted
+                               ] + [
+                                   unit.unit_type for unit in sorted_enemy_units
+                               ]
 
             if all_agents_created and all_enemies_created:  # all good
                 return
 
             try:
-                #self._controllers[0].step(1)
-                
-                
+                # self._controllers[0].step(1)
+
                 self.parallel.run((c.step, 1) for c in self._controllers)
-                #obs = self.parallel.run(c.observe for c in self._controllers)
+                # obs = self.parallel.run(c.observe for c in self._controllers)
 
                 self._obs, self._ability = self._controllers[0].observe()
                 self.blue_obs, self.blue_ability = self._controllers[1].observe()
             except (protocol.ProtocolError, protocol.ConnectionError):
                 self.full_restart()
                 self.reset(test_idx)
+
+    def init_units_computer_mode(self):
+        """Initialise the units for Computer AI mode (similar to original SMAC)."""
+        while True:
+            self.agents = {}
+            self.enemies = {}
+
+            ally_units = [
+                unit
+                for unit in self._obs.observation.raw_data.units
+                if unit.owner == 1
+            ]
+            ally_units_sorted = sorted(
+                ally_units,
+                key=attrgetter("unit_type", "pos.x", "pos.y"),
+                reverse=False,
+            )
+
+            for i in range(len(ally_units_sorted)):
+                self.agents[i] = ally_units_sorted[i]
+                if self.debug:
+                    logging.debug(
+                        "Unit {} is {}, x = {}, y = {}".format(
+                            len(self.agents),
+                            self.agents[i].unit_type,
+                            self.agents[i].pos.x,
+                            self.agents[i].pos.y,
+                        )
+                    )
+
+            # Computer AI 模式：从同一个观察中获取敌方单位 (与原版 SMAC 相同)
+            for unit in self._obs.observation.raw_data.units:
+                if unit.owner == 2:
+                    self.enemies[len(self.enemies)] = unit
+                    if self._episode_count == 0:
+                        self.max_reward += unit.health_max + unit.shield_max
+
+            if self._episode_count == 0 and len(self.agents) > 0:
+                min_unit_type = min(
+                    unit.unit_type for unit in self.agents.values()
+                )
+                self._init_ally_unit_types(min_unit_type)
+
+            all_agents_created = len(self.agents) == self.n_agents
+            all_enemies_created = len(self.enemies) == self.n_enemies
+
+            self._unit_types = [
+                                   unit.unit_type for unit in ally_units_sorted
+                               ] + [
+                                   unit.unit_type
+                                   for unit in self._obs.observation.raw_data.units
+                                   if unit.owner == 2
+                               ]
+
+            if all_agents_created and all_enemies_created:
+                return
+
+            try:
+                self._controller.step(1)
+                self._obs, self._ability = self._controller.observe()
+            except (protocol.ProtocolError, protocol.ConnectionError):
+                self.full_restart()
 
     def get_unit_types(self):
         if self._unit_types is None:
@@ -1685,7 +1974,9 @@ class StarCraft2Env(MultiAgentEnv):
 
         for e_id, e_unit in self.enemies.items():
             updated = False
-            for unit in self.blue_obs.observation.raw_data.units:
+            # Computer AI 模式下使用 _obs，脚本对手模式下使用 blue_obs
+            obs_source = self._obs if not self.use_script_opponent else self.blue_obs
+            for unit in obs_source.observation.raw_data.units:
                 if e_unit.tag == unit.tag:
                     self.enemies[e_id] = unit
                     updated = True
@@ -1696,15 +1987,15 @@ class StarCraft2Env(MultiAgentEnv):
                 e_unit.health = 0
 
         if (
-            n_ally_alive == 0
-            and n_enemy_alive > 0
-            or self.only_medivac_left(ally=True)
+                n_ally_alive == 0
+                and n_enemy_alive > 0
+                or self.only_medivac_left(ally=True)
         ):
             return -1  # lost
         if (
-            n_ally_alive > 0
-            and n_enemy_alive == 0
-            or self.only_medivac_left(ally=False)
+                n_ally_alive > 0
+                and n_enemy_alive == 0
+                or self.only_medivac_left(ally=False)
         ):
             return 1  # won
         if n_ally_alive == 0 and n_enemy_alive == 0:
@@ -1768,9 +2059,10 @@ class StarCraft2Env(MultiAgentEnv):
                 return True
             return False
 
-    def get_unit_by_id(self, a_id):
+    def get_unit_by_id(self, a_id, player_id=0):
         """Get unit by ID."""
-        return self.agents[a_id]
+        allies, _ = self._get_player_units(player_id)
+        return allies[a_id]
 
     def get_stats(self):
         stats = {
@@ -1796,12 +2088,12 @@ class SimpleOpponentBandit:
         self.epsilon = epsilon
         self.Q = np.zeros(n_opponents)
         self.N = np.zeros(n_opponents)
-    
+
     def select(self):
         if random.random() < self.epsilon:
-            return random.randint(0, self.n-1)
+            return random.randint(0, self.n - 1)
         return np.argmax(self.Q)
-    
+
     def update(self, idx, reward):
         self.N[idx] += 1
         self.Q[idx] += (reward - self.Q[idx]) / self.N[idx]
