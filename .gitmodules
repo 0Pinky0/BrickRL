@@ -1,0 +1,3 @@
+[submodule "3rd/smac-hard-v3"]
+	path = 3rd/smac-hard-v3
+	url = git@github.com:0Pinky0/smac-hard-v3.git
