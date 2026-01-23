@@ -6,8 +6,10 @@ for efficient multi-process communication in RL training.
 """
 
 import os
+import logging
 import shutil
 import tempfile
+import queue
 from typing import Any, Optional, Iterable, NamedTuple
 
 import numpy as np
@@ -178,7 +180,7 @@ class RolloutBuffer(TrajectoryBuffer):
         # Metadata tensors for coordination
         self.cursors = torch.zeros(self.capacity, dtype=torch.long)
         self.versions = torch.zeros(self.capacity, dtype=torch.long)
-        self._free_trajectories_queue = mp.Queue()
+        self._free_trajectories_queue = mp.Queue(maxsize=self.capacity)
         self._ready_trajectories_queue = mp.Queue()
         self._action_request_queues: dict[str, mp.Queue] = {}
         self._action_ready_events_by_policy: dict[str, list[mp.Event]] = {}
@@ -202,6 +204,7 @@ class RolloutBuffer(TrajectoryBuffer):
         self.buffer.share_memory_()
         self.cursors.share_memory_()
         self.versions.share_memory_()
+        self._logger = logging.getLogger(__name__)
 
     def reset_trajectory(self, traj_idx: int):
         """
@@ -218,9 +221,24 @@ class RolloutBuffer(TrajectoryBuffer):
             events[traj_idx].clear()
         return traj_idx
 
-    def request_trajectory(self):
+    def _ensure_traj_idx(self, traj_idx: int) -> int:
+        try:
+            idx = int(traj_idx)
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError(f"Invalid trajectory index: {traj_idx}") from exc
+        if idx < 0 or idx >= self.capacity:
+            raise RuntimeError(f"Trajectory index out of range: {idx}")
+        return idx
+
+    def request_trajectory(self, timeout: float | None = None):
         """Request and reset a trajectory from the underlying buffer."""
-        traj_idx = self._free_trajectories_queue.get()
+        if timeout is None:
+            traj_idx = self._free_trajectories_queue.get()
+        else:
+            try:
+                traj_idx = self._free_trajectories_queue.get(timeout=timeout)
+            except queue.Empty as exc:
+                raise RuntimeError("Timed out waiting for a free trajectory slot") from exc
         self.reset_trajectory(traj_idx)
         return traj_idx
 
@@ -246,6 +264,7 @@ class RolloutBuffer(TrajectoryBuffer):
             player_ids: Optional[Iterable[int]] = None,
     ):
         """Submit an action request without blocking."""
+        traj_idx = self._ensure_traj_idx(traj_idx)
         if policy_name not in self._action_request_queues:
             self.register_policy(policy_name)
         player_tuple = self._normalize_player_ids(player_ids)
@@ -328,22 +347,25 @@ class RolloutBuffer(TrajectoryBuffer):
             raise RuntimeError(f"Unknown policy: {policy_name}")
         item = queue.get(block=block, timeout=timeout)
         if isinstance(item, ActionRequest):
+            self._ensure_traj_idx(item.traj_idx)
             return item
         if isinstance(item, tuple):
             if len(item) >= 3:
                 traj_idx, version, player_ids = item[0], item[1], item[2]
+                traj_idx = self._ensure_traj_idx(traj_idx)
                 version = int(version) if version is not None else None
                 return ActionRequest(int(traj_idx), version, self._normalize_player_ids(player_ids))
             if len(item) >= 2:
                 traj_idx, player_ids = item[0], item[1]
+                traj_idx = self._ensure_traj_idx(traj_idx)
                 version = self.get_trajectory_version(int(traj_idx))
                 return ActionRequest(int(traj_idx), version, self._normalize_player_ids(player_ids))
             if len(item) == 1:
-                traj_idx = int(item[0])
+                traj_idx = self._ensure_traj_idx(item[0])
                 version = self.get_trajectory_version(traj_idx)
                 return ActionRequest(traj_idx, version, None)
         if isinstance(item, int):
-            traj_idx = int(item)
+            traj_idx = self._ensure_traj_idx(item)
             version = self.get_trajectory_version(traj_idx)
             return ActionRequest(traj_idx, version, None)
         raise RuntimeError(f"Unsupported action request payload: {type(item)}")
@@ -362,7 +384,13 @@ class RolloutBuffer(TrajectoryBuffer):
 
     def release_trajectories(self, traj_indices: torch.Tensor):
         for traj_idx in traj_indices:
-            self._free_trajectories_queue.put(traj_idx, block=False)
+            try:
+                self._free_trajectories_queue.put(traj_idx, block=True, timeout=0.1)
+            except queue.Full:
+                self._logger.warning(
+                    "Dropping released trajectory %s because free queue is full.",
+                    int(traj_idx),
+                )
 
     def write_actions(
             self,

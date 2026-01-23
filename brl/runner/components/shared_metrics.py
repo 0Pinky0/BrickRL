@@ -1,6 +1,5 @@
 import ctypes
 import multiprocessing as mp
-from typing import Dict, Any
 
 class SharedMetrics:
     """
@@ -26,7 +25,29 @@ class SharedMetrics:
         }
 
         # Manager for dynamic metrics (Slow path, but extensible)
-        self._dynamic_metrics = mp.Manager().dict()
+        self._manager = mp.Manager()
+        self._dynamic_metrics = self._manager.dict()
+
+    def close(self):
+        """Release manager resources (best-effort)."""
+        if self._manager is None:
+            return
+        try:
+            self._manager.shutdown()
+        except Exception:
+            pass
+
+    def __getstate__(self):
+        state = self.__dict__.copy()
+        # Manager is not picklable; keep proxy dict for workers.
+        state["_manager"] = None
+        return state
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:
+            pass
 
     def update(self, key: str, value: float | int):
         """Update a metric value (Called by RecordWorker)."""

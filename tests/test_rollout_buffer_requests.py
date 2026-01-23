@@ -47,6 +47,37 @@ def test_fetch_action_request_legacy_payloads(sample_recipe):
     assert req.player_ids == (1,)
 
 
+def test_fetch_action_request_invalid_index_raises(sample_recipe):
+    rollout_buffer = RolloutBuffer(
+        data_spec=sample_recipe,
+        capacity=2,
+        sequence_length=3,
+    )
+    queue = rollout_buffer._action_request_queues['default']
+    queue.put(999)
+    try:
+        rollout_buffer.fetch_action_request()
+    except RuntimeError as exc:
+        assert "Trajectory index out of range" in str(exc)
+    else:
+        raise AssertionError("Expected RuntimeError for invalid trajectory index")
+
+
+def test_request_trajectory_timeout(sample_recipe):
+    rollout_buffer = RolloutBuffer(
+        data_spec=sample_recipe,
+        capacity=1,
+        sequence_length=3,
+    )
+    rollout_buffer.request_trajectory()
+    try:
+        rollout_buffer.request_trajectory(timeout=0.01)
+    except RuntimeError as exc:
+        assert "Timed out waiting for a free trajectory slot" in str(exc)
+    else:
+        raise AssertionError("Expected RuntimeError for timeout")
+
+
 def test_consume_action_advances_cursor(rollout_buffer):
     traj_idx = rollout_buffer.request_trajectory()
     actions = torch.tensor([2], dtype=torch.long)
@@ -56,5 +87,5 @@ def test_consume_action_advances_cursor(rollout_buffer):
     rollout_buffer.set_action_ready(traj_idx)
     action = rollout_buffer.consume_action(traj_idx)
 
-    assert action == [2]
+    assert action == 2
     assert rollout_buffer.cursors[traj_idx].item() == 1

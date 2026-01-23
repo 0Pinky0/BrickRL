@@ -111,10 +111,7 @@ class Worker:
             'method': 'step',
             'data': data,
         }
-        try:
-            self.report_queue.put_nowait(payload)
-        except queue.Full:
-            self._log_dropped(kind='step')
+        self._put_report(payload, kind='step')
 
     def report(
             self,
@@ -149,20 +146,36 @@ class Worker:
             'method': 'report',
             'data': data,
         }
+        self._put_report(payload, kind='report')
 
+    def _put_report(self, payload: dict, kind: str):
+        if self.report_queue is None:
+            return
         try:
             # Use put_nowait to avoid blocking the worker process
             self.report_queue.put_nowait(payload)
         except queue.Full:
-            self._log_dropped(kind='report')  # Drop log if queue is full
+            try:
+                # Short retry to smooth temporary spikes.
+                self.report_queue.put(payload, timeout=0.05)
+                return
+            except queue.Full:
+                self._log_dropped(kind=kind)  # Drop log if queue is full
 
     def _log_dropped(self, kind: str):
         if kind == 'step':
             self._dropped_steps += 1
             count = self._dropped_steps
+            metric_key = 'System/dropped_steps'
         else:
             self._dropped_reports += 1
             count = self._dropped_reports
+            metric_key = 'System/dropped_reports'
+        if self.shared_metrics is not None:
+            try:
+                self.shared_metrics.update(metric_key, count)
+            except Exception:
+                pass
         if count == 1 or count % 1000 == 0:
             self.logger.warning(
                 f'[{self._worker_name}] Dropped {count} "{kind}" messages (queue full)'

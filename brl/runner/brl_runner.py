@@ -83,6 +83,8 @@ class BrlRunner:
             checkpoint_save_interval: int = 0,
             sync_weights_interval: float = 0.0,
             init_timeout: Optional[float] = None,
+            report_queue_maxsize: int = 10000,
+            poll_interval_s: float = 1.5,
             rollout_slots_per_worker: int = 1,
             # Adaptive inference parameters
             adaptive_inference: bool = False,
@@ -169,6 +171,8 @@ class BrlRunner:
         self.sync_weights_interval = sync_weights_interval
         self._stop_conditions_met_count = 0
         self.init_timeout = init_timeout
+        self._report_queue_maxsize = max(1, int(report_queue_maxsize))
+        self._poll_interval_s = max(0.05, float(poll_interval_s))
         self.adaptive_inference = adaptive_inference
         self.adaptive_config = adaptive_config
 
@@ -259,6 +263,7 @@ class BrlRunner:
             return all(_pool_alive(pool) for pool in pools.values())
 
         poll_s = 1.5
+        poll_s = self._poll_interval_s
         try:
             self._logger.info('[EpisodicCollector] Running (press Ctrl+C to stop)...')
             while True:
@@ -292,7 +297,7 @@ class BrlRunner:
 
         # Create shutdown event
         self._shutdown_event = mp.Event()
-        self._report_queue = mp.Queue(maxsize=10000)
+        self._report_queue = mp.Queue(maxsize=self._report_queue_maxsize)
 
         self._weight_server = SharedModelWeights(self.agent.model)
         self._shared_metrics = SharedMetrics()
@@ -423,8 +428,29 @@ class BrlRunner:
 
         self._started = False
 
+        if self._report_queue is not None:
+            try:
+                self._report_queue.close()
+                self._report_queue.join_thread()
+            except Exception:
+                pass
+        if self.rollout_buffer is not None:
+            try:
+                self.rollout_buffer.close()
+            except Exception:
+                pass
+        if self._shared_metrics is not None:
+            try:
+                self._shared_metrics.close()
+            except Exception:
+                pass
+
+        self._policy_weight_servers.clear()
+
         del self.rollout_buffer
         del self._weight_server
+        del self._shared_metrics
+        del self._policy_weight_servers
 
         import gc
         gc.collect()
