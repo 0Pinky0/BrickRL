@@ -139,7 +139,7 @@ class InferenceWorker(Worker):
     def _on_shutdown(self):
         return
 
-    def _collect_requests(self) -> tuple[list['ActionRequest'], BatchStatistics]:
+    def _collect_requests(self) -> tuple[list['ActionRequest'], Optional[BatchStatistics]]:
         """
         Collect inference requests using dynamic batching strategy.
         
@@ -160,10 +160,24 @@ class InferenceWorker(Worker):
         
         # Estimate queue depth (non-blocking check)
         queue_depth = self.rollout_buffer.get_action_queue_depth(self.policy_name)
-        
-        # Block for the first request (includes initial wait)
+
+        # Block for the first valid request (includes initial wait)
         total_start_time = time.time()
-        processed_requests = [self.rollout_buffer.fetch_action_request(policy_name=self.policy_name)]
+        processed_requests: list[ActionRequest] = []
+        while not processed_requests:
+            if self.shutdown_event.is_set():
+                return [], None
+            try:
+                request = self.rollout_buffer.fetch_action_request(
+                    policy_name=self.policy_name,
+                    block=True,
+                    timeout=max(0.001, self.max_wait_time),
+                )
+                if self.rollout_buffer.is_request_current(request):
+                    processed_requests.append(request)
+            except queue.Empty:
+                continue
+
         first_wait_time = time.time() - total_start_time
 
         collect_start_time = time.time()
@@ -171,6 +185,8 @@ class InferenceWorker(Worker):
         hard_deadline = self.max_wait_time * 2.0
 
         while len(processed_requests) < self.inference_batch_size:
+            if self.shutdown_event.is_set():
+                break
             elapsed = time.time() - collect_start_time
 
             # Soft deadline if we already have enough for min batch,
@@ -189,7 +205,8 @@ class InferenceWorker(Worker):
                     block=True,
                     timeout=remaining_time
                 )
-                processed_requests.append(request)
+                if self.rollout_buffer.is_request_current(request):
+                    processed_requests.append(request)
             except queue.Empty:
                 # Timeout - loop will check deadline on next iteration
                 pass
@@ -217,6 +234,13 @@ class InferenceWorker(Worker):
         with Timer() as t_fetch:
             # Collect requests using dynamic batching
             processed_requests, batch_stats = self._collect_requests()
+            if not processed_requests:
+                return
+            processed_requests = [
+                req for req in processed_requests if self.rollout_buffer.is_request_current(req)
+            ]
+            if not processed_requests:
+                return
             traj_indices = torch.tensor([req.traj_idx for req in processed_requests], dtype=torch.long)
             player_ids_list = [req.player_ids for req in processed_requests]
 
@@ -225,6 +249,21 @@ class InferenceWorker(Worker):
             infer_batch = self.rollout_buffer.get_batch(traj_indices).to(self.device, non_blocking=True)
             agent_outputs = self.agent.forward_inference(infer_batch)
             action_mask = self._build_action_mask(agent_outputs, player_ids_list)
+            # Re-check validity before write to avoid stale actions
+            still_valid = [self.rollout_buffer.is_request_current(req) for req in processed_requests]
+            if not any(still_valid):
+                return
+            if not all(still_valid):
+                keep_indices = torch.tensor(
+                    [i for i, ok in enumerate(still_valid) if ok],
+                    dtype=torch.long,
+                    device=traj_indices.device,
+                )
+                traj_indices = traj_indices[keep_indices]
+                if action_mask is not None:
+                    action_mask = action_mask[keep_indices]
+                agent_outputs = agent_outputs[keep_indices]
+                processed_requests = [processed_requests[i] for i in keep_indices.tolist()]
             self.rollout_buffer.write_actions(traj_indices, agent_outputs, action_mask=action_mask)
             # Always signal readiness to unblock RolloutWorkers
             for traj_idx in traj_indices.tolist():
@@ -236,7 +275,7 @@ class InferenceWorker(Worker):
                 self._sync_weights()
 
         # Update adaptive controller if enabled
-        if self.adaptive_mode and self._adaptive_controller is not None:
+        if self.adaptive_mode and self._adaptive_controller is not None and batch_stats is not None:
             adaptive_state = self._adaptive_controller.update(batch_stats)
             
             # Store adaptive state for reporting (these are instant values, not accumulated)

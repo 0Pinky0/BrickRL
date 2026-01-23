@@ -307,7 +307,15 @@ class RolloutWorker(Worker):
                 normalized[policy_name] = None
                 covered |= all_players
                 continue
-            unique_ids = sorted({int(pid) for pid in player_ids if 0 <= int(pid) < num_players})
+            valid_ids: set[int] = set()
+            for pid in player_ids:
+                try:
+                    pid_int = int(pid)
+                except (TypeError, ValueError):
+                    continue
+                if 0 <= pid_int < num_players:
+                    valid_ids.add(pid_int)
+            unique_ids = sorted(valid_ids)
             if set(unique_ids) == all_players:
                 normalized[policy_name] = None
                 covered |= all_players

@@ -1,6 +1,7 @@
 # Setuptools build
 /dist/
 /*.egg-info/
+/build/
 
 # Python venv
 /venv/

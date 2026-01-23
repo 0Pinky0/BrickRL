@@ -1,15 +1,14 @@
 import argparse
 import logging
-import time
 from functools import partial
 from pathlib import Path
 
 from absl import logging as absl_logging
+from smac_hard.wrappers import SMACHardPvP
 
 from brl.algorithm import MAPPOAgent
 from brl.runner import BrlRunner
 from examples.envs.cleanup_sc2 import cleanup_sc2_processes
-from examples.envs.smacv1 import SMACv1, get_opponent_pool
 
 absl_logging.set_verbosity(absl_logging.ERROR)
 absl_logging.set_stderrthreshold('error')
@@ -22,16 +21,9 @@ DEFAULT_MAP_NAME = '5m_vs_6m'
 
 
 def env_creator(map_name: str, worker_id: int = 0, is_eval: bool = False):
-    if not is_eval:
-        return SMACv1(map_name=map_name, use_script_opponent=False)
-
-    opponents = get_opponent_pool(map_name)
-    opponent = opponents[worker_id % len(opponents)]
-    return SMACv1(
+    return SMACHardPvP(
         map_name=map_name,
-        use_script_opponent=opponent["use_script_opponent"],
-        opponent_script_idx=opponent["opponent_script_idx"],
-        opponent_name=opponent["name"],
+        self_play=not is_eval,
     )
 
 

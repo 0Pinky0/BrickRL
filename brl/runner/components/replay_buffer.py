@@ -6,6 +6,7 @@ for efficient multi-process communication in RL training.
 """
 
 import os
+import shutil
 import tempfile
 from typing import Any, Optional, Iterable, NamedTuple
 
@@ -48,12 +49,14 @@ class TrajectoryBuffer:
         self.device = device
         self._memmap = memmap
         self._memmap_path = memmap_path
+        self._owns_memmap_path = False
 
         # Create buffer based on storage mode
         if memmap:
             if memmap_path is None:
                 # 自动创建临时目录
                 self._memmap_path = tempfile.mkdtemp(prefix="brickrl_memmap_")
+                self._owns_memmap_path = True
             else:
                 self._memmap_path = memmap_path
             self._buffer = self._create_memmap_buffer(data_spec, self._memmap_path)
@@ -106,9 +109,26 @@ class TrajectoryBuffer:
         """Access the underlying TensorDict buffer."""
         return self._buffer
 
+    def close(self):
+        """Release resources (best-effort)."""
+        if self._memmap and self._owns_memmap_path and self._memmap_path:
+            try:
+                shutil.rmtree(self._memmap_path, ignore_errors=True)
+            except Exception:
+                pass
+            self._memmap_path = None
+            self._owns_memmap_path = False
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:
+            pass
+
 
 class ActionRequest(NamedTuple):
     traj_idx: int
+    version: Optional[int] = None
     player_ids: Optional[tuple[int, ...]] = None
 
 
@@ -157,6 +177,7 @@ class RolloutBuffer(TrajectoryBuffer):
         self._sequence_overlap = sequence_overlap
         # Metadata tensors for coordination
         self.cursors = torch.zeros(self.capacity, dtype=torch.long)
+        self.versions = torch.zeros(self.capacity, dtype=torch.long)
         self._free_trajectories_queue = mp.Queue()
         self._ready_trajectories_queue = mp.Queue()
         self._action_request_queues: dict[str, mp.Queue] = {}
@@ -180,6 +201,7 @@ class RolloutBuffer(TrajectoryBuffer):
             self.buffer.pin_memory()
         self.buffer.share_memory_()
         self.cursors.share_memory_()
+        self.versions.share_memory_()
 
     def reset_trajectory(self, traj_idx: int):
         """
@@ -190,6 +212,7 @@ class RolloutBuffer(TrajectoryBuffer):
         """
         self._buffer[traj_idx].zero_()
         self.cursors[traj_idx] = self._sequence_overlap
+        self._bump_version(traj_idx)
         # Clear pending action events for all policies
         for events in self._action_ready_events_by_policy.values():
             events[traj_idx].clear()
@@ -225,10 +248,11 @@ class RolloutBuffer(TrajectoryBuffer):
         """Submit an action request without blocking."""
         if policy_name not in self._action_request_queues:
             self.register_policy(policy_name)
-        player_tuple = None
-        if player_ids is not None:
-            player_tuple = tuple(int(i) for i in player_ids)
-        self._action_request_queues[policy_name].put(ActionRequest(traj_idx, player_tuple))
+        player_tuple = self._normalize_player_ids(player_ids)
+        version = self.get_trajectory_version(traj_idx)
+        self._action_request_queues[policy_name].put(
+            ActionRequest(traj_idx=traj_idx, version=version, player_ids=player_tuple)
+        )
 
     def is_action_ready(self, traj_idx: int, policy_name: str = 'default') -> bool:
         """Check if an action is ready for a trajectory."""
@@ -305,11 +329,23 @@ class RolloutBuffer(TrajectoryBuffer):
         item = queue.get(block=block, timeout=timeout)
         if isinstance(item, ActionRequest):
             return item
-        if isinstance(item, tuple) and len(item) >= 2:
-            traj_idx, player_ids = item[0], item[1]
-            return ActionRequest(int(traj_idx), player_ids)
+        if isinstance(item, tuple):
+            if len(item) >= 3:
+                traj_idx, version, player_ids = item[0], item[1], item[2]
+                version = int(version) if version is not None else None
+                return ActionRequest(int(traj_idx), version, self._normalize_player_ids(player_ids))
+            if len(item) >= 2:
+                traj_idx, player_ids = item[0], item[1]
+                version = self.get_trajectory_version(int(traj_idx))
+                return ActionRequest(int(traj_idx), version, self._normalize_player_ids(player_ids))
+            if len(item) == 1:
+                traj_idx = int(item[0])
+                version = self.get_trajectory_version(traj_idx)
+                return ActionRequest(traj_idx, version, None)
         if isinstance(item, int):
-            return ActionRequest(int(item), None)
+            traj_idx = int(item)
+            version = self.get_trajectory_version(traj_idx)
+            return ActionRequest(traj_idx, version, None)
         raise RuntimeError(f"Unsupported action request payload: {type(item)}")
 
     def get_action_queue_depth(self, policy_name: str = 'default') -> int:
@@ -438,6 +474,9 @@ class RolloutBuffer(TrajectoryBuffer):
                 last_sample = self._buffer[traj_idx, -1].clone()
                 self._buffer[traj_idx].zero_()
                 self.cursors[traj_idx] = 0
+                self._bump_version(traj_idx)
+                for events in self._action_ready_events_by_policy.values():
+                    events[traj_idx].clear()
                 self._buffer[traj_idx, 0] = last_sample
         return traj_idx
 
@@ -466,6 +505,25 @@ class RolloutBuffer(TrajectoryBuffer):
         """Get multiple trajectories."""
         trajectories = self._buffer[traj_indices]
         return trajectories
+
+    @staticmethod
+    def _normalize_player_ids(player_ids: Optional[Iterable[int]]) -> Optional[tuple[int, ...]]:
+        if player_ids is None:
+            return None
+        return tuple(int(i) for i in player_ids)
+
+    def _bump_version(self, traj_idx: int):
+        self.versions[traj_idx] += 1
+
+    def get_trajectory_version(self, traj_idx: int) -> int:
+        return int(self.versions[traj_idx].item())
+
+    def is_request_current(self, request: ActionRequest) -> bool:
+        if request.version is None:
+            return True
+        if request.traj_idx < 0 or request.traj_idx >= self.capacity:
+            return False
+        return self.versions[request.traj_idx].item() == request.version
 
 
 class ReplayBuffer(TrajectoryBuffer):

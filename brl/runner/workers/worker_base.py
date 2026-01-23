@@ -44,6 +44,8 @@ class Worker:
         # Ready barrier: set in subprocess after _on_start() completes.
         # NOTE: This Event is created in the parent process and shared with the subprocess.
         self._ready_event = mp.Event()
+        self._dropped_steps = 0
+        self._dropped_reports = 0
 
     def query_metric(self, key: str, timeout: float = 1.0) -> Optional[float | int]:
         """
@@ -112,7 +114,7 @@ class Worker:
         try:
             self.report_queue.put_nowait(payload)
         except queue.Full:
-            pass
+            self._log_dropped(kind='step')
 
     def report(
             self,
@@ -152,7 +154,19 @@ class Worker:
             # Use put_nowait to avoid blocking the worker process
             self.report_queue.put_nowait(payload)
         except queue.Full:
-            pass  # Drop log if queue is full
+            self._log_dropped(kind='report')  # Drop log if queue is full
+
+    def _log_dropped(self, kind: str):
+        if kind == 'step':
+            self._dropped_steps += 1
+            count = self._dropped_steps
+        else:
+            self._dropped_reports += 1
+            count = self._dropped_reports
+        if count == 1 or count % 1000 == 0:
+            self.logger.warning(
+                f'[{self._worker_name}] Dropped {count} "{kind}" messages (queue full)'
+            )
 
     def start(self):
         """Start worker process."""
@@ -280,4 +294,4 @@ class WorkerPool:
         per_worker = None
         if timeout is not None:
             per_worker = timeout / max(1, len(self._workers))
-        return all(w.wait_ready(timeout=timeout) for w in self._workers)
+        return all(w.wait_ready(timeout=per_worker) for w in self._workers)
