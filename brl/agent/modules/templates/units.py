@@ -1,10 +1,7 @@
 import torch
 from torch import nn
 
-from .vector import (
-    get_fc_layer,
-    ResidualBlock, MLPLayer, MLPEncoder,
-)
+from .vector import get_fc_layer, ResidualBlock, MLPLayer, MLPEncoder
 
 
 class PositionalEmbedding(nn.Module):
@@ -23,9 +20,9 @@ class PositionalEmbedding(nn.Module):
 class SelfAttention(nn.Module):
     def __init__(
             self,
-            unit_stream_size,
-            num_heads=2,
-            use_layer_norm=True,
+            unit_stream_size: int,
+            num_heads: int = 2,
+            use_layer_norm: bool = True,
     ):
         super().__init__()
         self.norm = nn.LayerNorm(unit_stream_size) if use_layer_norm else nn.Identity()
@@ -37,7 +34,7 @@ class SelfAttention(nn.Module):
             batch_first=True,
         )
 
-    def forward(self, x, mask):
+    def forward(self, x: torch.Tensor, mask: torch.Tensor):
         mask = mask.to(torch.bool)
         x1 = x
         x1 = self.activate(self.norm(x1))
@@ -50,13 +47,14 @@ class SelfAttention(nn.Module):
 class UnitTransformer(nn.Module):
     def __init__(
             self,
-            input_dim,
-            units_stream_size,
-            transformer_num_heads=2,
-            transformer_num_layers=2,
-            resblocks_num_before=1,
-            resblocks_num_after=1,
-            use_layer_norm=True,
+            input_dim: int,
+            units_stream_size: int,
+            transformer_num_heads: int = 2,
+            transformer_num_layers: int = 2,
+            resblocks_num_before: int = 1,
+            resblocks_num_after: int = 1,
+            inv_bottle_size: int = 2,
+            use_layer_norm: bool = True,
     ):
         super().__init__()
         self._transformer_num_layers = transformer_num_layers
@@ -66,7 +64,7 @@ class UnitTransformer(nn.Module):
                 ResidualBlock(
                     units_stream_size,
                     use_layer_norm=use_layer_norm,
-                    inv_bottle_size=2,
+                    inv_bottle_size=inv_bottle_size,
                 )
                 for _ in range(resblocks_num_before)
             ]
@@ -82,16 +80,54 @@ class UnitTransformer(nn.Module):
                 ResidualBlock(
                     units_stream_size,
                     use_layer_norm=use_layer_norm,
-                    inv_bottle_size=2,
+                    inv_bottle_size=inv_bottle_size,
                 )
                 for _ in range(resblocks_num_after)
             ]
         )
 
-    def forward(self, x, mask):
+    def forward(self, x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
         mask = mask.to(torch.bool)
         x = self.fc_layer(x)
         x = self.pre_resblock(x)
+        for i in range(self._transformer_num_layers):
+            x = self.transformers[i](x, mask)
+        x = self.post_resblock(x)
+        x = x.masked_fill(mask.unsqueeze(-1), 0.0)
+        return x
+
+
+class UnitTransformerHeadless(nn.Module):
+    def __init__(
+            self,
+            units_stream_size: int,
+            transformer_num_heads: int = 2,
+            transformer_num_layers: int = 2,
+            resblocks_num_after: int = 1,
+            inv_bottle_size: int = 2,
+            use_layer_norm: bool = True,
+    ):
+        super().__init__()
+        self._transformer_num_layers = transformer_num_layers
+        self.transformers = nn.ModuleList(
+            [
+                SelfAttention(units_stream_size, transformer_num_heads, use_layer_norm=use_layer_norm)
+                for _ in range(transformer_num_layers)
+            ]
+        )
+        self.post_resblock = nn.Sequential(
+            *[
+                ResidualBlock(
+                    units_stream_size,
+                    use_layer_norm=use_layer_norm,
+                    inv_bottle_size=inv_bottle_size,
+                )
+                for _ in range(resblocks_num_after)
+            ]
+        )
+
+    def forward(self, x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+        mask = mask.to(torch.bool)
         for i in range(self._transformer_num_layers):
             x = self.transformers[i](x, mask)
         x = self.post_resblock(x)
@@ -110,7 +146,7 @@ class ToVector(nn.Module):
         self.pre_mlp = MLPEncoder(unit_stream_size, hidden_sizes)
         self.post_mlp = MLPLayer(hidden_sizes[-1], vector_stream_size)
 
-    def forward(self, x):
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         x = self.pre_mlp(x)
         x = x.mean(dim=-2)
         x = self.post_mlp(x)
@@ -121,6 +157,6 @@ class PointerLogits(nn.Module):
     def __init__(self):
         super().__init__()
 
-    def forward(self, query, keys):
+    def forward(self, query: torch.Tensor, keys: torch.Tensor) -> torch.Tensor:
         logits = torch.matmul(keys, query.unsqueeze(-1))
-        return logits
+        return logits.squeeze(-1)

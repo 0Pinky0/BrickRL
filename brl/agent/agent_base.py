@@ -1,3 +1,4 @@
+import copy
 from abc import abstractmethod, ABC
 from functools import wraps
 from typing import Iterable, Optional
@@ -5,6 +6,8 @@ from typing import Iterable, Optional
 import torch
 from tensordict import TensorDict
 from torch import nn
+
+from .utils import update_target_network
 
 
 class BRLAgent(ABC, nn.Module):
@@ -23,9 +26,33 @@ class BRLAgent(ABC, nn.Module):
     def __init__(
             self,
             model: nn.Module,
+            use_target_model: bool = False,
+            target_model_tau: float = 0.95,
     ):
         super().__init__()
         self.model = model
+        self.use_target_model = use_target_model
+        self.target_model: Optional[nn.Module] = None
+        self.target_model_tau = target_model_tau
+
+    def get_model(self, use_target_model: bool = False) -> nn.Module:
+        if self.target_model is None:
+            return self.model
+        return self.target_model if use_target_model else self.model
+
+    def init_target_model(self):
+        """Creates a (deep) copy of `main_net` (including synched weights)."""
+        if not self.use_target_model or self.target_model is not None:
+            return
+        # Deepcopy the main net (this should already take care of synching all weights).
+        self.target_model = copy.deepcopy(self.model)
+        # Make the target net not trainable.
+        self.target_model.requires_grad_(False)
+
+    def maybe_update_target_model(self):
+        if self.target_model is None:
+            return
+        update_target_network(self.model, self.target_model, self.target_model_tau)
 
     def to_inference_only(self):
         for attr in self.get_non_inference_attributes():
@@ -93,9 +120,9 @@ class BRLAgent(ABC, nn.Module):
         # if worker_ids.ndim < greedy_actions.ndim:
         #     worker_ids.unsqueeze(-1)
         while worker_ids.ndim < random_actions.ndim:
-             worker_ids = worker_ids.unsqueeze(-1)
+            worker_ids = worker_ids.unsqueeze(-1)
         if worker_ids.shape != random_actions.shape:
-             worker_ids = worker_ids.expand_as(random_actions)
+            worker_ids = worker_ids.expand_as(random_actions)
 
         actions = torch.where(worker_ids < 0, greedy_actions, random_actions)
         return actions

@@ -67,9 +67,11 @@ class LearnerWorker(Worker):
         self.allocate_resource(niceness=0)
         # TODO: Maybe compile?
         num_gpus = torch.cuda.device_count()
-        desired_device = torch.device(f'cuda:{0}' if num_gpus > 0 else 'cpu')
+        desired_cuda_core = self.worker_id % num_gpus
+        desired_device = torch.device(f'cuda:{desired_cuda_core}' if num_gpus > 0 else 'cpu')
         self.agent.to(device=desired_device)
         self.weight_server.load_weights(self.agent.model)
+        self.agent.init_target_model()
 
         self._local_buffer = ReplayBuffer(
             data_spec=self.rollout_buffer.buffer[0, 0],
@@ -92,6 +94,7 @@ class LearnerWorker(Worker):
         loss.backward()
         self._optimizer.step()
         self._optimizer.zero_grad()
+        self.agent.maybe_update_target_model()
         return loss, metrics
 
     @torch.inference_mode()

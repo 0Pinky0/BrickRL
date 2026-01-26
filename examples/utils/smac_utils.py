@@ -1,5 +1,45 @@
+import logging
+from typing import Any
+
+from absl import logging as absl_logging
 import subprocess
 import time
+
+
+def parse_dims(env_info: dict[str, Any]) -> dict[str, int]:
+    obs_size = env_info['obs_shape']
+    state_size = env_info['state_shape']
+
+    num_ally = obs_size['ally_mask'][-1]
+    num_enemy = obs_size['enemy_mask'][-1]
+    obs_dim_own = obs_size['own'][-1] + obs_size['move'][-1]
+    obs_dim_ally = obs_size['ally'][-1]
+    obs_dim_enemy = obs_size['enemy'][-1]
+    state_dim_own = state_size['own'][-1] + state_size['last_action'][-1]
+    state_dim_ally = state_size['allies'][-1] + state_size['last_action'][-1]
+    state_dim_enemy = state_size['enemies'][-1]
+    num_agents = num_ally + 1
+    num_actions = 6 + num_enemy
+
+    return {
+        'num_agents': num_agents,
+        'num_actions': num_actions,
+        'num_ally': num_ally,
+        'num_enemy': num_enemy,
+        'obs_dim_own': obs_dim_own,
+        'obs_dim_ally': obs_dim_ally,
+        'obs_dim_enemy': obs_dim_enemy,
+        'state_dim_own': state_dim_own,
+        'state_dim_ally': state_dim_ally,
+        'state_dim_enemy': state_dim_enemy,
+    }
+
+
+def setup_sc2_env():
+    absl_logging.set_verbosity(absl_logging.ERROR)
+    absl_logging.set_stderrthreshold('error')
+    logging.basicConfig(level=logging.INFO)
+    logging.getLogger('absl').setLevel(logging.ERROR)
 
 
 def cleanup_sc2_processes(max_retries=3, wait_time=2):

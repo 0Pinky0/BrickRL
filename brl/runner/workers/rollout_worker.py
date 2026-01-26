@@ -93,7 +93,9 @@ class RolloutWorker(Worker):
             self.rollout_buffer.register_policy(policy_name)
         for i in range(self._slot_count):
             env_id = i + self.worker_id * self._slot_count
-            env = self._env_creator(worker_id=env_id, is_eval=self.is_evaluator)
+            env = self._env_creator(
+                # worker_id=env_id, is_eval=self.is_evaluator
+            )
             slot = EnvSlot(env=env, env_id=env_id, episode_profile=self._new_episode_profile())
             self._slots.append(slot)
         self._next_slot_idx = 0

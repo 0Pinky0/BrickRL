@@ -31,7 +31,8 @@ class SharedModelWeights:
     @property
     def version(self) -> int:
         """Get current weight version."""
-        return self._version.item()
+        with self._lock:
+            return self._version.item()
 
     def update_weights(self, model: torch.nn.Module):
         """Update shared weights from model (called by learner)."""

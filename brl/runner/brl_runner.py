@@ -122,6 +122,8 @@ class BrlRunner:
             stop_window: Number of consecutive checks required to trigger stop.
             checkpoint_save_interval: Environment steps interval to save checkpoint. 0 means every 100 train steps.
             rollout_slots_per_worker: Number of env slots per rollout worker.
+            report_queue_maxsize: Max size for report queue before dropping stats.
+            poll_interval_s: Poll interval for worker health checks.
             policy_names: List of policy names for multi-policy inference (default includes "default").
             policy_num_actors: Per-policy inference worker counts.
             policy_assigner: Callable that assigns player indices to policies per episode.
@@ -133,6 +135,7 @@ class BrlRunner:
         self.sequence_overlap = sequence_overlap
         self.num_rollout_envs = num_rollout_envs
         self.num_evaluate_envs = num_evaluate_envs
+
         self.policy_names = policy_names or ['default']
         if 'default' not in self.policy_names:
             self.policy_names.insert(0, 'default')
@@ -262,7 +265,6 @@ class BrlRunner:
                 return True
             return all(_pool_alive(pool) for pool in pools.values())
 
-        poll_s = 1.5
         poll_s = self._poll_interval_s
         try:
             self._logger.info('[EpisodicCollector] Running (press Ctrl+C to stop)...')

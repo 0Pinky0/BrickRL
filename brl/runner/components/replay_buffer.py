@@ -475,6 +475,12 @@ class RolloutBuffer(TrajectoryBuffer):
             traj_idx = self.request_trajectory()
 
         step = self.cursors[traj_idx].item()
+        if isinstance(reward, np.generic):
+            reward = float(reward)
+        if isinstance(terminated, np.generic):
+            terminated = bool(terminated)
+        if isinstance(truncated, np.generic):
+            truncated = bool(truncated)
         # Write transition data (for non-initial steps)
         if step > 0:
             prev_step = step - 1

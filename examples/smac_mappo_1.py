@@ -8,7 +8,7 @@ from smac_hard.wrappers import SMACHardPvP
 
 from brl.algorithm import MAPPOAgent
 from brl.runner import BrlRunner
-from examples.envs.cleanup_sc2 import cleanup_sc2_processes
+from examples.utils.smac_utils import cleanup_sc2_processes
 
 absl_logging.set_verbosity(absl_logging.ERROR)
 absl_logging.set_stderrthreshold('error')
