@@ -11,7 +11,7 @@ def test_request_version_invalidated_on_reset(sample_recipe):
         sequence_length=3,
     )
     traj_idx = rollout_buffer.request_trajectory()
-    rollout_buffer.submit_action_request(traj_idx, player_ids=[0])
+    rollout_buffer.submit_action_request(traj_idx)
     request = rollout_buffer.fetch_action_request()
     assert rollout_buffer.is_request_current(request)
 
@@ -26,25 +26,16 @@ def test_fetch_action_request_legacy_payloads(sample_recipe):
         sequence_length=3,
     )
     traj_idx = rollout_buffer.request_trajectory()
-    queue = rollout_buffer._action_request_queues['default']
+    queue = rollout_buffer._action_request_queue
 
     queue.put(traj_idx)
     req = rollout_buffer.fetch_action_request()
     assert req.traj_idx == traj_idx
     assert req.version == rollout_buffer.get_trajectory_version(traj_idx)
-    assert req.player_ids is None
-
-    queue.put((traj_idx, [0, 1]))
+    queue.put((traj_idx, req.version))
     req = rollout_buffer.fetch_action_request()
     assert req.traj_idx == traj_idx
     assert req.version == rollout_buffer.get_trajectory_version(traj_idx)
-    assert req.player_ids == (0, 1)
-
-    queue.put((traj_idx, req.version, [1]))
-    req = rollout_buffer.fetch_action_request()
-    assert req.traj_idx == traj_idx
-    assert req.version == rollout_buffer.get_trajectory_version(traj_idx)
-    assert req.player_ids == (1,)
 
 
 def test_fetch_action_request_invalid_index_raises(sample_recipe):
@@ -53,7 +44,7 @@ def test_fetch_action_request_invalid_index_raises(sample_recipe):
         capacity=2,
         sequence_length=3,
     )
-    queue = rollout_buffer._action_request_queues['default']
+    queue = rollout_buffer._action_request_queue
     queue.put(999)
     try:
         rollout_buffer.fetch_action_request()

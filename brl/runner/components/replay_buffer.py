@@ -10,7 +10,7 @@ import logging
 import shutil
 import tempfile
 import queue
-from typing import Any, Optional, Iterable, NamedTuple
+from typing import Any, Optional, NamedTuple
 
 import numpy as np
 import torch
@@ -131,7 +131,6 @@ class TrajectoryBuffer:
 class ActionRequest(NamedTuple):
     traj_idx: int
     version: Optional[int] = None
-    player_ids: Optional[tuple[int, ...]] = None
 
 
 class RolloutBuffer(TrajectoryBuffer):
@@ -156,7 +155,6 @@ class RolloutBuffer(TrajectoryBuffer):
             sequence_length: int,
             sequence_overlap: int = 0,
             pin_memory: bool = True,
-            policy_names: Optional[Iterable[str]] = None,
     ):
         """
         Args:
@@ -182,19 +180,9 @@ class RolloutBuffer(TrajectoryBuffer):
         self.versions = torch.zeros(self.capacity, dtype=torch.long)
         self._free_trajectories_queue = mp.Queue(maxsize=self.capacity)
         self._ready_trajectories_queue = mp.Queue()
-        self._action_request_queues: dict[str, mp.Queue] = {}
-        self._action_ready_events_by_policy: dict[str, list[mp.Event]] = {}
+        self._action_request_queue: mp.Queue = mp.Queue()
+        self._action_ready_events: list[mp.Event] = [mp.Event() for _ in range(self.capacity)]
         self._action_write_lock = mp.Lock()
-        if policy_names is None:
-            policy_names = ('default',)
-        else:
-            policy_names = list(policy_names)
-            if 'default' not in policy_names:
-                policy_names.insert(0, 'default')
-        self._register_policies(policy_names)
-        # Default policy aliases for backward compatibility
-        self._action_request_queue = self._action_request_queues['default']
-        self._action_ready_events = self._action_ready_events_by_policy['default']
 
         # Move to shared memory
         for traj_id in range(self.capacity):
@@ -216,9 +204,7 @@ class RolloutBuffer(TrajectoryBuffer):
         self._buffer[traj_idx].zero_()
         self.cursors[traj_idx] = self._sequence_overlap
         self._bump_version(traj_idx)
-        # Clear pending action events for all policies
-        for events in self._action_ready_events_by_policy.values():
-            events[traj_idx].clear()
+        self._action_ready_events[traj_idx].clear()
         return traj_idx
 
     def _ensure_traj_idx(self, traj_idx: int) -> int:
@@ -247,92 +233,39 @@ class RolloutBuffer(TrajectoryBuffer):
         self._ready_trajectories_queue.put(traj_idx)
         return traj_idx
 
-    def _register_policies(self, policy_names: Iterable[str]):
-        for policy_name in policy_names:
-            self.register_policy(policy_name)
-
-    def register_policy(self, policy_name: str):
-        if policy_name in self._action_request_queues:
-            return
-        self._action_request_queues[policy_name] = mp.Queue()
-        self._action_ready_events_by_policy[policy_name] = [mp.Event() for _ in range(self.capacity)]
-
     def submit_action_request(
             self,
             traj_idx: int,
-            policy_name: str = 'default',
-            player_ids: Optional[Iterable[int]] = None,
     ):
         """Submit an action request without blocking."""
         traj_idx = self._ensure_traj_idx(traj_idx)
-        if policy_name not in self._action_request_queues:
-            self.register_policy(policy_name)
-        player_tuple = self._normalize_player_ids(player_ids)
         version = self.get_trajectory_version(traj_idx)
-        self._action_request_queues[policy_name].put(
-            ActionRequest(traj_idx=traj_idx, version=version, player_ids=player_tuple)
-        )
+        self._action_request_queue.put(ActionRequest(traj_idx=traj_idx, version=version))
 
-    def is_action_ready(self, traj_idx: int, policy_name: str = 'default') -> bool:
+    def is_action_ready(self, traj_idx: int) -> bool:
         """Check if an action is ready for a trajectory."""
-        events = self._action_ready_events_by_policy.get(policy_name)
-        if events is None:
-            return False
-        return events[traj_idx].is_set()
+        return self._action_ready_events[traj_idx].is_set()
 
-    def consume_action(self, traj_idx: int, policy_names: Optional[Iterable[str]] = None):
+    def consume_action(self, traj_idx: int):
         """Consume a ready action for a trajectory."""
-        if policy_names is None:
-            policy_names = ('default',)
-        for policy_name in policy_names:
-            if not self.is_action_ready(traj_idx, policy_name):
-                raise RuntimeError(f"Action for traj {traj_idx} is not ready for policy {policy_name}")
+        if not self.is_action_ready(traj_idx):
+            raise RuntimeError(f"Action for traj {traj_idx} is not ready")
         action = self._buffer['action'][traj_idx, self.cursors[traj_idx].item()]
         self.cursors[traj_idx] += 1
-        for policy_name in policy_names:
-            events = self._action_ready_events_by_policy.get(policy_name)
-            if events is not None:
-                events[traj_idx].clear()
+        self._action_ready_events[traj_idx].clear()
         return action.cpu().tolist()
 
-    def request_action(self, traj_idx: int, policy_name: str = 'default'):
+    def request_action(self, traj_idx: int):
         """Request an action from underlying buffer."""
-        self.submit_action_request(traj_idx, policy_name=policy_name)
-        events = self._action_ready_events_by_policy.get(policy_name)
-        if events is None:
-            raise RuntimeError(f"Unknown policy: {policy_name}")
-        events[traj_idx].wait()
-        return self.consume_action(traj_idx, policy_names=(policy_name,))
+        self.submit_action_request(traj_idx)
+        self._action_ready_events[traj_idx].wait()
+        return self.consume_action(traj_idx)
 
-    def request_actions(
-            self,
-            traj_idx: int,
-            policy_requests: dict[str, Optional[Iterable[int]]],
-    ):
-        """Request actions from multiple policies and wait for all."""
-        policy_names = []
-        for policy_name, player_ids in policy_requests.items():
-            self.submit_action_request(traj_idx, policy_name=policy_name, player_ids=player_ids)
-            policy_names.append(policy_name)
-        self.wait_for_actions(traj_idx, policy_names)
-        return self.consume_action(traj_idx, policy_names=policy_names)
-
-    def wait_for_actions(self, traj_idx: int, policy_names: Iterable[str]):
-        for policy_name in policy_names:
-            events = self._action_ready_events_by_policy.get(policy_name)
-            if events is None:
-                raise RuntimeError(f"Unknown policy: {policy_name}")
-            events[traj_idx].wait()
-
-    def set_action_ready(self, traj_idx: int, policy_name: str = 'default'):
-        events = self._action_ready_events_by_policy.get(policy_name)
-        if events is None:
-            raise RuntimeError(f"Unknown policy: {policy_name}")
-        events[traj_idx].set()
+    def set_action_ready(self, traj_idx: int):
+        self._action_ready_events[traj_idx].set()
 
     def fetch_action_request(
             self,
-            policy_name: str = 'default',
             block: bool = True,
             timeout: float | None = None,
     ):
@@ -342,40 +275,29 @@ class RolloutBuffer(TrajectoryBuffer):
             block: Whether to block waiting for a request.
             timeout: Optional timeout (in seconds) when blocking is enabled.
         """
-        queue = self._action_request_queues.get(policy_name)
-        if queue is None:
-            raise RuntimeError(f"Unknown policy: {policy_name}")
-        item = queue.get(block=block, timeout=timeout)
+        item = self._action_request_queue.get(block=block, timeout=timeout)
         if isinstance(item, ActionRequest):
             self._ensure_traj_idx(item.traj_idx)
             return item
         if isinstance(item, tuple):
-            if len(item) >= 3:
-                traj_idx, version, player_ids = item[0], item[1], item[2]
+            if len(item) >= 2:
+                traj_idx, version = item[0], item[1]
                 traj_idx = self._ensure_traj_idx(traj_idx)
                 version = int(version) if version is not None else None
-                return ActionRequest(int(traj_idx), version, self._normalize_player_ids(player_ids))
-            if len(item) >= 2:
-                traj_idx, player_ids = item[0], item[1]
-                traj_idx = self._ensure_traj_idx(traj_idx)
-                version = self.get_trajectory_version(int(traj_idx))
-                return ActionRequest(int(traj_idx), version, self._normalize_player_ids(player_ids))
+                return ActionRequest(int(traj_idx), version)
             if len(item) == 1:
                 traj_idx = self._ensure_traj_idx(item[0])
                 version = self.get_trajectory_version(traj_idx)
-                return ActionRequest(traj_idx, version, None)
+                return ActionRequest(traj_idx, version)
         if isinstance(item, int):
             traj_idx = self._ensure_traj_idx(item)
             version = self.get_trajectory_version(traj_idx)
-            return ActionRequest(traj_idx, version, None)
+            return ActionRequest(traj_idx, version)
         raise RuntimeError(f"Unsupported action request payload: {type(item)}")
 
-    def get_action_queue_depth(self, policy_name: str = 'default') -> int:
-        queue = self._action_request_queues.get(policy_name)
-        if queue is None:
-            return 0
+    def get_action_queue_depth(self) -> int:
         try:
-            return queue.qsize()
+            return self._action_request_queue.qsize()
         except NotImplementedError:
             return 0
 
@@ -509,8 +431,7 @@ class RolloutBuffer(TrajectoryBuffer):
                 self._buffer[traj_idx].zero_()
                 self.cursors[traj_idx] = 0
                 self._bump_version(traj_idx)
-                for events in self._action_ready_events_by_policy.values():
-                    events[traj_idx].clear()
+                self._action_ready_events[traj_idx].clear()
                 self._buffer[traj_idx, 0] = last_sample
         return traj_idx
 
@@ -539,12 +460,6 @@ class RolloutBuffer(TrajectoryBuffer):
         """Get multiple trajectories."""
         trajectories = self._buffer[traj_indices]
         return trajectories
-
-    @staticmethod
-    def _normalize_player_ids(player_ids: Optional[Iterable[int]]) -> Optional[tuple[int, ...]]:
-        if player_ids is None:
-            return None
-        return tuple(int(i) for i in player_ids)
 
     def _bump_version(self, traj_idx: int):
         self.versions[traj_idx] += 1

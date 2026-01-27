@@ -89,10 +89,7 @@ class BrlRunner:
             # Adaptive inference parameters
             adaptive_inference: bool = False,
             adaptive_config: Optional[AdaptiveBatchConfig] = None,
-            # Multi-policy selfplay parameters
-            policy_names: Optional[list[str]] = None,
-            policy_num_actors: Optional[dict[str, int]] = None,
-            policy_assigner: Optional[Callable[[Any, dict], dict[str, Optional[list[int]]]]] = None,
+            # Multi-policy selfplay parameters (removed)
     ):
         """
         Initialize the episodic collector.
@@ -124,9 +121,6 @@ class BrlRunner:
             rollout_slots_per_worker: Number of env slots per rollout worker.
             report_queue_maxsize: Max size for report queue before dropping stats.
             poll_interval_s: Poll interval for worker health checks.
-            policy_names: List of policy names for multi-policy inference (default includes "default").
-            policy_num_actors: Per-policy inference worker counts.
-            policy_assigner: Callable that assigns player indices to policies per episode.
         """
         self.env_creator = env_creator
         self.agent = agent
@@ -136,13 +130,8 @@ class BrlRunner:
         self.num_rollout_envs = num_rollout_envs
         self.num_evaluate_envs = num_evaluate_envs
 
-        self.policy_names = policy_names or ['default']
-        if 'default' not in self.policy_names:
-            self.policy_names.insert(0, 'default')
-        self.policy_num_actors = policy_num_actors or {}
-        self.num_actors = self.policy_num_actors.get('default', num_actors)
+        self.num_actors = num_actors
         self.rollout_slots_per_worker = max(1, int(rollout_slots_per_worker))
-        self.policy_assigner = policy_assigner
 
         total_rollout_slots = self.num_rollout_envs * self.rollout_slots_per_worker
         self.infer_batch_size = infer_batch_size or total_rollout_slots
@@ -186,10 +175,7 @@ class BrlRunner:
         self.rollout_buffer: Optional[RolloutBuffer] = None
         self._weight_server: Optional[SharedModelWeights] = None
         self._shared_metrics: Optional[SharedMetrics] = None
-        self._policy_weight_servers: dict[str, SharedModelWeights] = {}
-
         self._inference_pool: Optional[InferenceWorkerPool] = None
-        self._inference_pools: dict[str, InferenceWorkerPool] = {}
         self._rollout_pool: Optional[RolloutWorkerPool] = None
         self._learner_worker: Optional[LearnerWorker] = None
         self._record_worker: Optional[RecordWorker] = None
@@ -260,11 +246,6 @@ class BrlRunner:
                 return True
             return all(_worker_alive(w) for w in workers)
 
-        def _pools_alive(pools: dict[str, Any]) -> bool:
-            if not pools:
-                return True
-            return all(_pool_alive(pool) for pool in pools.values())
-
         poll_s = self._poll_interval_s
         try:
             self._logger.info('[EpisodicCollector] Running (press Ctrl+C to stop)...')
@@ -272,7 +253,7 @@ class BrlRunner:
                 # If any worker died unexpectedly, stop the run loop.
                 if not _pool_alive(self._rollout_pool):
                     raise RuntimeError('Rollout worker exited unexpectedly')
-                if not _pools_alive(self._inference_pools):
+                if not _pool_alive(self._inference_pool):
                     raise RuntimeError('Inference worker exited unexpectedly')
                 if self._learner_worker is not None and not _worker_alive(self._learner_worker):
                     raise RuntimeError('Learner worker exited unexpectedly')
@@ -309,13 +290,7 @@ class BrlRunner:
             self.rollout_buffer_size,
             self.sequence_length,
             self.sequence_overlap,
-            policy_names=self.policy_names,
         )
-        self._policy_weight_servers = {'default': self._weight_server}
-        for policy_name in self.policy_names:
-            if policy_name == 'default':
-                continue
-            self._policy_weight_servers[policy_name] = SharedModelWeights(self.agent.model)
         # Rollout Worker
         self._learner_worker = LearnerWorker(
             agent=self.agent,
@@ -335,28 +310,18 @@ class BrlRunner:
             checkpoint_save_interval=self.checkpoint_save_interval,
             shared_metrics=self._shared_metrics,
         )
-        self._inference_pools = {}
-        for policy_name in self.policy_names:
-            num_workers = self.policy_num_actors.get(
-                policy_name,
-                self.num_actors if policy_name == 'default' else 1,
-            )
-            sync_interval = self.sync_weights_interval if policy_name == 'default' else float('inf')
-            pool = InferenceWorkerPool(
-                num_workers,
-                self.agent,
-                self._policy_weight_servers[policy_name],
-                self.rollout_buffer,
-                self.infer_batch_size,
-                report_queue=self._report_queue,
-                shared_metrics=self._shared_metrics,
-                policy_name=policy_name,
-                sync_weights_interval=sync_interval,
-                adaptive_mode=self.adaptive_inference,
-                adaptive_config=self.adaptive_config,
-            )
-            self._inference_pools[policy_name] = pool
-        self._inference_pool = self._inference_pools.get('default')
+        self._inference_pool = InferenceWorkerPool(
+            self.num_actors,
+            self.agent,
+            self._weight_server,
+            self.rollout_buffer,
+            self.infer_batch_size,
+            report_queue=self._report_queue,
+            shared_metrics=self._shared_metrics,
+            sync_weights_interval=self.sync_weights_interval,
+            adaptive_mode=self.adaptive_inference,
+            adaptive_config=self.adaptive_config,
+        )
         self._rollout_pool = RolloutWorkerPool(
             num_rollout_workers=self.num_rollout_envs,
             num_evaluate_workers=self.num_evaluate_envs,
@@ -365,9 +330,6 @@ class BrlRunner:
             report_queue=self._report_queue,
             shared_metrics=self._shared_metrics,
             slot_count=self.rollout_slots_per_worker,
-            policy_names=self.policy_names,
-            policy_assigner=self.policy_assigner,
-            default_policy_name='default',
         )
         self._record_worker = RecordWorker(
             report_queue=self._report_queue,
@@ -378,16 +340,15 @@ class BrlRunner:
 
         self._rollout_pool.start()
         self._learner_worker.start()
-        for pool in self._inference_pools.values():
-            pool.start()
+        if self._inference_pool is not None:
+            self._inference_pool.start()
         self._record_worker.start()
 
         # Wait for subprocess initialization to complete
         if self._rollout_pool is not None and not self._rollout_pool.wait_ready(timeout=self.init_timeout):
             raise RuntimeError("Rollout workers failed to initialize in time")
-        for policy_name, pool in self._inference_pools.items():
-            if pool is not None and not pool.wait_ready(timeout=self.init_timeout):
-                raise RuntimeError(f"Inference workers failed to initialize in time for policy {policy_name}")
+        if self._inference_pool is not None and not self._inference_pool.wait_ready(timeout=self.init_timeout):
+            raise RuntimeError("Inference workers failed to initialize in time")
         if self._learner_worker is not None and not self._learner_worker.wait_ready(timeout=self.init_timeout):
             raise RuntimeError("Learner worker failed to initialize in time")
         if self._record_worker is not None and not self._record_worker.wait_ready(timeout=self.init_timeout):
@@ -413,9 +374,8 @@ class BrlRunner:
             self._rollout_pool.shutdown(timeout=timeout / 3)
             self._logger.info('[EpisodicCollector] Rollout workers stopped')
 
-        if self._inference_pools:
-            for pool in self._inference_pools.values():
-                pool.shutdown(timeout=timeout / 3)
+        if self._inference_pool is not None:
+            self._inference_pool.shutdown(timeout=timeout / 3)
             self._logger.info('[EpisodicCollector] Inference workers stopped')
 
         if self._learner_worker is not None:
@@ -447,12 +407,9 @@ class BrlRunner:
             except Exception:
                 pass
 
-        self._policy_weight_servers.clear()
-
         del self.rollout_buffer
         del self._weight_server
         del self._shared_metrics
-        del self._policy_weight_servers
 
         import gc
         gc.collect()

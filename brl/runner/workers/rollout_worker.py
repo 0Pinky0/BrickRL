@@ -9,7 +9,7 @@ Supports both single-buffered and double-buffered sampling strategies.
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Optional, Callable, Type, Any
+from typing import Optional, Callable, Type
 import time
 
 import gymnasium as gym
@@ -41,9 +41,6 @@ class EnvSlot:
     episode_profile_count: int = 0
     pending_action: bool = False
     wait_start_time: Optional[float] = None
-    policy_assignments: dict[str, Optional[list[int]]] = field(default_factory=dict)
-    pending_policies: set[str] = field(default_factory=set)
-    num_players: int = 1
 
 
 class RolloutWorker(Worker):
@@ -63,9 +60,6 @@ class RolloutWorker(Worker):
             shared_metrics: Optional[SharedMetrics] = None,
             env_kwargs: Optional[dict] = None,
             slot_count: int = 1,
-            policy_names: Optional[list[str]] = None,
-            policy_assigner: Optional[Callable[[Any, dict], dict[str, Optional[list[int]]]]] = None,
-            default_policy_name: str = 'default',
     ):
         super().__init__('RolloutWorker', shutdown_event, report_queue, shared_metrics)
         self._env_kwargs = {}
@@ -81,16 +75,11 @@ class RolloutWorker(Worker):
         self._slots: list[EnvSlot] = []
         self._next_slot_idx = 0
         self._idle_sleep_s = 0.0005
-        self._policy_names = policy_names or [default_policy_name]
-        self._policy_assigner = policy_assigner
-        self._default_policy_name = default_policy_name
 
 
     def _on_start(self):
         self.allocate_resource(niceness=12, bind_cpu=True, reverse=False)
         self._slots = []
-        for policy_name in self._policy_names:
-            self.rollout_buffer.register_policy(policy_name)
         for i in range(self._slot_count):
             env_id = i + self.worker_id * self._slot_count
             env = self._env_creator(
@@ -115,22 +104,7 @@ class RolloutWorker(Worker):
         }
 
     def _submit_action_request(self, slot: EnvSlot):
-        if not slot.policy_assignments:
-            slot.policy_assignments = {
-                self._default_policy_name: None
-            }
-        slot.pending_policies = set()
-        for policy_name, player_ids in slot.policy_assignments.items():
-            if policy_name not in self._policy_names:
-                raise RuntimeError(
-                    f'Unknown policy "{policy_name}". Register it via policy_names in the runner.'
-                )
-            self.rollout_buffer.submit_action_request(
-                slot.traj_id,
-                policy_name=policy_name,
-                player_ids=player_ids,
-            )
-            slot.pending_policies.add(policy_name)
+        self.rollout_buffer.submit_action_request(slot.traj_id)
         slot.pending_action = True
         slot.wait_start_time = time.perf_counter()
 
@@ -197,9 +171,6 @@ class RolloutWorker(Worker):
                 slot.episode_profile_count = 0
                 slot.pending_action = False
                 slot.wait_start_time = None
-                slot.num_players = self._infer_num_players(slot.env, observation)
-                slot.policy_assignments = self._resolve_policy_assignments(observation, info, slot.num_players)
-                slot.pending_policies = set()
                 slot.state = EnvState.ENV_LOOP
                 if self._async_actions:
                     self._submit_action_request(slot)
@@ -207,24 +178,17 @@ class RolloutWorker(Worker):
             case EnvState.ENV_LOOP:
                 if self._async_actions:
                     if slot.pending_action:
-                        if not all(
-                            self.rollout_buffer.is_action_ready(slot.traj_id, policy_name)
-                            for policy_name in slot.pending_policies
-                        ):
+                        if not self.rollout_buffer.is_action_ready(slot.traj_id):
                             return False
                         wait_elapsed = self._consume_wait_time(slot)
-                        action = self.rollout_buffer.consume_action(slot.traj_id, slot.pending_policies)
+                        action = self.rollout_buffer.consume_action(slot.traj_id)
                         slot.pending_action = False
-                        slot.pending_policies = set()
                     else:
                         self._submit_action_request(slot)
                         return True
                 else:
                     with Timer() as t_wait:
-                        if slot.policy_assignments:
-                            action = self.rollout_buffer.request_actions(slot.traj_id, slot.policy_assignments)
-                        else:
-                            action = self.rollout_buffer.request_action(slot.traj_id)
+                        action = self.rollout_buffer.request_action(slot.traj_id)
                     wait_elapsed = t_wait.elapsed
                 with Timer() as t_step:
                     observation, reward, terminated, truncated, info = slot.env.step(action)
@@ -268,70 +232,6 @@ class RolloutWorker(Worker):
                 return True
         return False
 
-    def _infer_num_players(self, env: gym.Env, observation: Any) -> int:
-        if hasattr(env, 'num_players'):
-            return int(getattr(env, 'num_players'))
-        if hasattr(env, 'n_agents'):
-            return int(getattr(env, 'n_agents'))
-        if hasattr(env, 'n_players'):
-            return int(getattr(env, 'n_players'))
-        try:
-            space = env.action_space
-            if isinstance(space, gym.spaces.MultiDiscrete):
-                return int(len(space.nvec))
-            if isinstance(space, gym.spaces.Tuple):
-                return int(len(space.spaces))
-        except Exception:
-            pass
-        if isinstance(observation, dict):
-            obs = observation.get('obs')
-            if hasattr(obs, 'ndim') and obs.ndim >= 2:
-                return int(obs.shape[0])
-        if hasattr(observation, 'ndim') and observation.ndim >= 2:
-            return int(observation.shape[0])
-        return 1
-
-    def _resolve_policy_assignments(
-            self,
-            observation: Any,
-            info: dict,
-            num_players: int,
-    ) -> dict[str, Optional[list[int]]]:
-        if self._policy_assigner is not None:
-            assignments = self._policy_assigner(observation, info) or {}
-        else:
-            assignments = {self._default_policy_name: list(range(num_players))}
-        all_players = set(range(num_players))
-        covered = set()
-        normalized: dict[str, Optional[list[int]]] = {}
-        for policy_name, player_ids in assignments.items():
-            if player_ids is None:
-                normalized[policy_name] = None
-                covered |= all_players
-                continue
-            valid_ids: set[int] = set()
-            for pid in player_ids:
-                try:
-                    pid_int = int(pid)
-                except (TypeError, ValueError):
-                    continue
-                if 0 <= pid_int < num_players:
-                    valid_ids.add(pid_int)
-            unique_ids = sorted(valid_ids)
-            if set(unique_ids) == all_players:
-                normalized[policy_name] = None
-                covered |= all_players
-            else:
-                normalized[policy_name] = unique_ids
-                covered |= set(unique_ids)
-        missing = sorted(all_players - covered)
-        if missing:
-            normalized.setdefault(self._default_policy_name, [])
-            if normalized[self._default_policy_name] is None:
-                normalized[self._default_policy_name] = list(range(num_players))
-            else:
-                normalized[self._default_policy_name].extend(missing)
-        return normalized
 
 
 class RolloutWorkerPool(WorkerPool):
@@ -348,9 +248,6 @@ class RolloutWorkerPool(WorkerPool):
             shared_metrics: Optional[SharedMetrics] = None,
             env_kwargs: Optional[dict] = None,
             slot_count: int = 1,
-            policy_names: Optional[list[str]] = None,
-            policy_assigner: Optional[Callable[[Any, dict], dict[str, Optional[list[int]]]]] = None,
-            default_policy_name: str = 'default',
     ):
         self._shutdown_event = mp.Event()
         self.num_rollout_workers = num_rollout_workers
@@ -363,9 +260,6 @@ class RolloutWorkerPool(WorkerPool):
             shared_metrics=shared_metrics,
             env_kwargs=env_kwargs,
             slot_count=slot_count,
-            policy_names=policy_names,
-            policy_assigner=policy_assigner,
-            default_policy_name=default_policy_name,
         )
 
     def init_workers(self, **worker_kwargs):

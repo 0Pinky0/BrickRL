@@ -51,7 +51,6 @@ class InferenceWorker(Worker):
             shutdown_event: Type[mp.Event],
             report_queue: Optional[mp.Queue] = None,
             shared_metrics: Optional[SharedMetrics] = None,
-            policy_name: str = 'default',
             # Dynamic batching parameters
             max_wait_time: float = 0.025,  # 25ms max wait for batch collection
             min_batch_ratio: float = 0.33,  # Process when batch >= 33% of max size
@@ -64,7 +63,6 @@ class InferenceWorker(Worker):
         self.agent = agent
         self._shared_weights = shared_weights
         self.rollout_buffer = rollout_buffer
-        self.policy_name = policy_name
 
         self.inference_batch_size = inference_batch_size
         self.sync_weights_interval = sync_weights_interval
@@ -159,7 +157,7 @@ class InferenceWorker(Worker):
             self.min_batch_size = self._adaptive_controller.min_batch_size
         
         # Estimate queue depth (non-blocking check)
-        queue_depth = self.rollout_buffer.get_action_queue_depth(self.policy_name)
+        queue_depth = self.rollout_buffer.get_action_queue_depth()
 
         # Block for the first valid request (includes initial wait)
         total_start_time = time.time()
@@ -169,7 +167,6 @@ class InferenceWorker(Worker):
                 return [], None
             try:
                 request = self.rollout_buffer.fetch_action_request(
-                    policy_name=self.policy_name,
                     block=True,
                     timeout=max(0.001, self.max_wait_time),
                 )
@@ -201,7 +198,6 @@ class InferenceWorker(Worker):
 
             try:
                 request = self.rollout_buffer.fetch_action_request(
-                    policy_name=self.policy_name,
                     block=True,
                     timeout=remaining_time
                 )
@@ -242,13 +238,11 @@ class InferenceWorker(Worker):
             if not processed_requests:
                 return
             traj_indices = torch.tensor([req.traj_idx for req in processed_requests], dtype=torch.long)
-            player_ids_list = [req.player_ids for req in processed_requests]
 
         # Inference
         with Timer() as t_infer:
             infer_batch = self.rollout_buffer.get_batch(traj_indices).to(self.device, non_blocking=True)
             agent_outputs = self.agent.forward_inference(infer_batch)
-            action_mask = self._build_action_mask(agent_outputs, player_ids_list)
             # Re-check validity before write to avoid stale actions
             still_valid = [self.rollout_buffer.is_request_current(req) for req in processed_requests]
             if not any(still_valid):
@@ -260,14 +254,12 @@ class InferenceWorker(Worker):
                     device=traj_indices.device,
                 )
                 traj_indices = traj_indices[keep_indices]
-                if action_mask is not None:
-                    action_mask = action_mask[keep_indices]
                 agent_outputs = agent_outputs[keep_indices]
                 processed_requests = [processed_requests[i] for i in keep_indices.tolist()]
-            self.rollout_buffer.write_actions(traj_indices, agent_outputs, action_mask=action_mask)
+            self.rollout_buffer.write_actions(traj_indices, agent_outputs)
             # Always signal readiness to unblock RolloutWorkers
             for traj_idx in traj_indices.tolist():
-                self.rollout_buffer.set_action_ready(int(traj_idx), self.policy_name)
+                self.rollout_buffer.set_action_ready(int(traj_idx))
 
         # Sync
         with Timer() as t_sync:
@@ -300,28 +292,6 @@ class InferenceWorker(Worker):
         if current_version > self._local_weight_version:
             self._local_weight_version = self._shared_weights.load_weights(self.agent.model)
             self.last_sync_time = time.time()
-
-    def _build_action_mask(self, agent_outputs, player_ids_list):
-        if not player_ids_list or all(player_ids is None for player_ids in player_ids_list):
-            return None
-        action = agent_outputs.get('action')
-        if action is None or action.ndim < 2:
-            self.logger.warning(
-                f'[{self._worker_name}] Action tensor has no agent dimension; '
-                f'skip mask for policy={self.policy_name}'
-            )
-            return None
-        batch_size = action.shape[0]
-        num_players = action.shape[1]
-        mask = torch.zeros((batch_size, num_players), dtype=torch.bool, device=action.device)
-        for i, player_ids in enumerate(player_ids_list):
-            if player_ids is None:
-                mask[i, :] = True
-                continue
-            for pid in player_ids:
-                if 0 <= pid < num_players:
-                    mask[i, pid] = True
-        return mask
 
     def _report_profile(self):
         # Report accumulated profiling metrics (averaged)
@@ -369,7 +339,6 @@ class InferenceWorkerPool(WorkerPool):
             inference_batch_size: int,
             report_queue: Optional[mp.Queue] = None,
             shared_metrics: Optional[SharedMetrics] = None,
-            policy_name: str = 'default',
             # Dynamic batching parameters
             max_wait_time: float = 0.025,
             min_batch_ratio: float = 0.33,
@@ -399,7 +368,6 @@ class InferenceWorkerPool(WorkerPool):
             inference_batch_size=inference_batch_size,
             report_queue=report_queue,
             shared_metrics=shared_metrics,
-            policy_name=policy_name,
             max_wait_time=max_wait_time,
             min_batch_ratio=min_batch_ratio,
             sync_weights_interval=sync_weights_interval,
