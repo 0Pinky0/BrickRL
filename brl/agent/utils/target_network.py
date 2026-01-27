@@ -6,7 +6,7 @@ from torch import nn
 def init_target_network(
         main_net: nn.Module,
         target_net: nn.Module,
-) -> None:
+):
     """Initializes target network parameters from the main network.
 
     This copies parameter data and checks that target parameters are distinct

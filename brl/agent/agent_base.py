@@ -7,7 +7,7 @@ import torch
 from tensordict import TensorDict
 from torch import nn
 
-from .utils import update_target_network
+from .utils import update_target_network, init_target_network
 
 
 class BRLAgent(ABC, nn.Module):

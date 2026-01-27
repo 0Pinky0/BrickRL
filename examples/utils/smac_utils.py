@@ -39,7 +39,7 @@ def setup_sc2_env():
     absl_logging.set_verbosity(absl_logging.ERROR)
     absl_logging.set_stderrthreshold('error')
     logging.basicConfig(level=logging.INFO)
-    logging.getLogger('absl').setLevel(logging.ERROR)
+    # logging.getLogger('absl').setLevel(logging.ERROR)
 
 
 def cleanup_sc2_processes(max_retries=3, wait_time=2):

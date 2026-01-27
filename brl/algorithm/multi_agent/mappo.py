@@ -161,6 +161,12 @@ class MAPPOAgent(BRLAgent):
             self.register_buffer('biased_advantage_scale', torch.tensor(0.0))
             self.register_buffer('ema_counter', torch.tensor(0.0))
 
+    def init_target_model(self):
+        super().init_target_model()
+        if self.target_model is not None:
+            self.target_model.policy_rnn.flatten_parameters()
+            self.target_model.value_rnn.flatten_parameters()
+
     def _policy_logits(
             self, batch: TensorDict, use_target_model: bool = False
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -168,24 +174,24 @@ class MAPPOAgent(BRLAgent):
         # [Batch, Agents, ...]
         B, A = batch['observation', 'obs', 'agent_mask'].shape[:2]
         # Flatten
-        value_state = batch['value_state'].transpose(0, 1).contiguous()
-        policy_state = batch['policy_state'].transpose(0, 1).contiguous()
+        value_state = batch['value_state'].flatten(0, 1)
+        policy_state = batch['policy_state'].flatten(0, 1)
         # Obs
-        obs = batch['observation', 'obs']
+        obs: TensorDict = batch['observation', 'obs'].flatten(0, 1)
         obs_own = torch.concat([obs['own'], obs['move']], dim=-1)
         obs_allies = obs['ally']
         obs_enemies = obs['enemy']
         obs_ally_mask = obs['ally_mask']
         obs_enemy_mask = obs['enemy_mask']
         # State
-        global_obs = batch['observation', 'state']
-        state_own = torch.concat([global_obs['own'], global_obs['last_action'][:, :, 0]], dim=-1)
-        state_allies = torch.concat([global_obs['allies'], global_obs['last_action'][:, :, 1:]], dim=-1)
+        global_obs: TensorDict = batch['observation', 'state'].flatten(0, 1)
+        state_own = torch.concat([global_obs['own'], global_obs['last_action'][:, 0]], dim=-1)
+        state_allies = torch.concat([global_obs['allies'], global_obs['last_action'][:, 1:]], dim=-1)
         state_enemies = global_obs['enemies']
         state_ally_mask = global_obs['ally_mask']
         state_enemy_mask = global_obs['enemy_mask']
         # Action
-        action_mask = batch['observation', 'avail_actions']
+        action_mask = batch['observation', 'avail_actions'].flatten(0, 1)
         # Infer
         logits, policy_state, value_state = model(
             obs_own,
@@ -202,7 +208,6 @@ class MAPPOAgent(BRLAgent):
             value_state,
             action_mask,
         )
-
         return logits.reshape(B, A, -1), policy_state.reshape(B, A, -1), value_state.reshape(B, A, -1)
 
     def _policy_value(
@@ -246,7 +251,6 @@ class MAPPOAgent(BRLAgent):
             value_state,
             action_mask,
         )
-        logits = logits.reshape(B, T, -1).transpose(1, 2)
         return logits, value, value_logits
 
     def init_extras(self):
@@ -311,7 +315,7 @@ class MAPPOAgent(BRLAgent):
         )
         # Policy Mask
         policy_state = policy_state.squeeze(0)
-        policy_mask = batch['observation', 'obs', 'agent_mask'][:, -1:]
+        policy_mask = batch['valid'][:, -1:]
         policy_state = torch.where(
             policy_mask,
             policy_state,
@@ -372,7 +376,7 @@ class MAPPOAgent(BRLAgent):
         truncated = batch.get('truncated')
         # Valids
         batch_valids = batch.get('valid')
-        agent_valids = batch['observation', 'avail_agents']
+        agent_valids = batch['observation', 'obs', 'agent_mask'].bool()
         # Get log probs
         ref_dist = Categorical(logits=old_logits[:, :-1])
         new_dist = Categorical(logits=new_logits[:, :-1])
@@ -419,7 +423,6 @@ class MAPPOAgent(BRLAgent):
                 advantages = advantages.clamp(-1.0, 1.0)
                 # advantages = (advantages - adv_mean) / (adv_std + 1e-5)
 
-        advantages = advantages.unsqueeze(-1)
         clipped_ratio = torch.clamp(logp_ratio, self.clip_low, self.clip_high)
         surr1 = logp_ratio * advantages
         surr2 = clipped_ratio * advantages

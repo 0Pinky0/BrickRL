@@ -36,10 +36,10 @@ class CatSelfEmbedding(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         embed_own = self.own_embed(feature_own)
         embed_allies = self.ally_embed(torch.cat([
-            feature_own.unsqueeze(-2).expand(-1, -1, feature_allies.size(-2), -1), feature_allies
+            feature_own.unsqueeze(-2).expand(-1, feature_allies.size(-2), -1), feature_allies
         ], -1))
         embed_enemies = self.enemy_embed(torch.cat([
-            feature_own.unsqueeze(-2).expand(-1, -1, feature_enemies.size(-2), -1), feature_enemies
+            feature_own.unsqueeze(-2).expand(-1, feature_enemies.size(-2), -1), feature_enemies
         ], -1))
         return embed_own, embed_allies, embed_enemies
 
@@ -70,7 +70,14 @@ class SMACEncoder(nn.Module):
             enemy_mask: torch.Tensor,
     ):
         # [B, T, ...]
-
+        ndim = feature_own.ndim
+        B, T = feature_own.shape[:2]
+        if ndim == 3:
+            feature_own = feature_own.flatten(0, 1)
+            feature_allies = feature_allies.flatten(0, 1)
+            feature_enemies = feature_enemies.flatten(0, 1)
+            ally_mask = ally_mask.flatten(0, 1)
+            enemy_mask = enemy_mask.flatten(0, 1)
         # Unit Embed
         embed_own, embed_allies, embed_enemies = self.unit_embedding(feature_own, feature_allies, feature_enemies)
         embed_others = torch.cat([embed_allies, embed_enemies], dim=-2)
@@ -82,6 +89,10 @@ class SMACEncoder(nn.Module):
         # To Vector
         final_embeds = torch.cat([embed_own, unit_pooled], dim=-1)
         final_embeds = self.post_encoder(final_embeds)
+        if ndim == 3:
+            final_embeds = final_embeds.reshape(B, T, -1)
+            ally_attn = ally_attn.reshape(B, T, self.num_ally, -1)
+            enemy_attn = enemy_attn.reshape(B, T, self.num_enemy, -1)
         return final_embeds, ally_attn, enemy_attn
 
 
