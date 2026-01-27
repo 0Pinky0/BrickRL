@@ -1,11 +1,13 @@
+import argparse
 import logging
+from functools import partial
 from pathlib import Path
 
 from absl import logging as absl_logging
 
 from brl.algorithm import MAPPOAgent
 from brl.runner import BrlRunner
-from examples.utils import cleanup_sc2_processes, parse_dims, get_tau_from_step
+from examples.utils import cleanup_sc2_processes, parse_dims
 from smac_hard.wrappers import SMACv1
 
 absl_logging.set_verbosity(absl_logging.ERROR)
@@ -13,7 +15,7 @@ absl_logging.set_stderrthreshold('error')
 logging.basicConfig(level=logging.INFO)
 
 
-def env_creator():
+def env_creator(map_name: str):
     # return SMACHardPvP(
     #     map_name=map_name,
     #     self_play=not is_eval,
@@ -21,11 +23,21 @@ def env_creator():
     return SMACv1(map_name=map_name, obs_dict=True)
 
 
-def main(map_name: str):
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        '--map-name',
+        default='3s5z_vs_3s6z',
+        help='SMAC map name.',
+    )
+    args = parser.parse_args()
+    map_name = args.map_name
+    create_env = partial(env_creator, map_name)
+
     cleanup_sc2_processes()
     cur_dir = str(Path(__file__).parent / 'runs')
 
-    dummy_env = env_creator()
+    dummy_env = create_env()
     env_info = dummy_env._env.get_env_info()
     model_dims = parse_dims(env_info)
     dummy_env.close()
@@ -41,7 +53,7 @@ def main(map_name: str):
         target_tau=0.95,
     )
     # runner = BrlRunner(
-    #     env_creator,
+    #     create_env,
     #     ppo_agent,
     #     num_rollout_envs=1,
     #     num_evaluate_envs=0,
@@ -55,7 +67,7 @@ def main(map_name: str):
     #     experiment_name=f'{map_name}-mappo',
     # )
     runner = BrlRunner(
-        env_creator,
+        create_env,
         ppo_agent,
         num_rollout_envs=64,
         num_evaluate_envs=16,
@@ -78,15 +90,3 @@ def main(map_name: str):
     )
     runner.run()
     cleanup_sc2_processes()
-
-
-# map_name = '8m'
-# map_name = '5m_vs_6m'
-# map_name = '27m_vs_30m'
-map_name = '3s5z_vs_3s6z'
-# map_name = 'MMM2'
-# map_name = '6h_vs_8z'
-# map_name = 'corridor'
-
-if __name__ == '__main__':
-    main(map_name)
