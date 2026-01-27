@@ -57,9 +57,13 @@ class SMACEncoder(nn.Module):
         super().__init__()
         self.num_ally = num_ally
         self.num_enemy = num_enemy
-        self.unit_embedding = CatSelfEmbedding(dim_own, dim_ally, dim_enemy, hidden_dim // 2)
-        self.unit_transformer = SelfAttention(hidden_dim // 2, use_layer_norm=False)
-        self.post_encoder = ResidualBlock(hidden_dim)
+        self.num_target = max([num_ally, num_enemy, 9])
+        self.hidden_dim = hidden_dim
+        self.token_dim = hidden_dim // 2
+
+        self.unit_embedding = CatSelfEmbedding(dim_own, dim_ally, dim_enemy, self.token_dim)
+        self.unit_transformer = SelfAttention(self.token_dim, use_layer_norm=False)
+        self.post_encoder = ResidualBlock(self.hidden_dim)
 
     def forward(
             self,
@@ -68,6 +72,7 @@ class SMACEncoder(nn.Module):
             feature_enemies: torch.Tensor,
             ally_mask: torch.Tensor,
             enemy_mask: torch.Tensor,
+            medivac_mask: torch.Tensor,
     ):
         # [B, T, ...]
         ndim = feature_own.ndim
@@ -78,6 +83,8 @@ class SMACEncoder(nn.Module):
             feature_enemies = feature_enemies.flatten(0, 1)
             ally_mask = ally_mask.flatten(0, 1)
             enemy_mask = enemy_mask.flatten(0, 1)
+            medivac_mask = medivac_mask.flatten(0, 1)
+        batch_size = feature_own.shape[0]
         # Unit Embed
         embed_own, embed_allies, embed_enemies = self.unit_embedding(feature_own, feature_allies, feature_enemies)
         embed_others = torch.cat([embed_allies, embed_enemies], dim=-2)
@@ -85,15 +92,29 @@ class SMACEncoder(nn.Module):
         # Transformer
         unit_embeds = self.unit_transformer(embed_others, ~mask_others)
         ally_attn, enemy_attn = unit_embeds.split([self.num_ally, self.num_enemy], dim=-2)
+        medivac_mask = medivac_mask.to(dtype=torch.bool, device=unit_embeds.device)
         unit_pooled = masked_avg_pooling(unit_embeds, mask_others)
+        # Target Selection
+        if medivac_mask.ndim > 1:
+            medivac_mask = medivac_mask.squeeze(-1)
+        medivac_mask = medivac_mask.view(batch_size, 1, 1)
+        target_embeds = torch.zeros(
+            [batch_size, self.num_target, unit_embeds.shape[-1]],
+            device=unit_embeds.device,
+            dtype=unit_embeds.dtype,
+        )
+        ally_targets = target_embeds.clone()
+        enemy_targets = target_embeds.clone()
+        ally_targets[:, :self.num_ally] = ally_attn
+        enemy_targets[:, :self.num_enemy] = enemy_attn
+        target_embeds = torch.where(medivac_mask, ally_targets, enemy_targets)
         # To Vector
-        final_embeds = torch.cat([embed_own, unit_pooled], dim=-1)
-        final_embeds = self.post_encoder(final_embeds)
+        self_embeds = torch.cat([embed_own, unit_pooled], dim=-1)
+        self_embeds = self.post_encoder(self_embeds)
         if ndim == 3:
-            final_embeds = final_embeds.reshape(B, T, -1)
-            ally_attn = ally_attn.reshape(B, T, self.num_ally, -1)
-            enemy_attn = enemy_attn.reshape(B, T, self.num_enemy, -1)
-        return final_embeds, ally_attn, enemy_attn
+            self_embeds = self_embeds.reshape(B, T, -1)
+            target_embeds = target_embeds.reshape(B, T, self.num_target, -1)
+        return self_embeds, target_embeds
 
 
 class SMACPolicyHead(nn.Module):

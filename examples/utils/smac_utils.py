@@ -19,7 +19,7 @@ def parse_dims(env_info: dict[str, Any]) -> dict[str, int]:
     state_dim_ally = state_size['allies'][-1] + state_size['last_action'][-1]
     state_dim_enemy = state_size['enemies'][-1]
     num_agents = num_ally + 1
-    num_actions = 6 + num_enemy
+    num_actions = env_info['n_actions']
 
     return {
         'num_agents': num_agents,

@@ -28,6 +28,7 @@ if __name__ == '__main__':
     parser.add_argument(
         '--map-name',
         default='3s5z_vs_3s6z',
+        # default='5m_vs_6m',
         help='SMAC map name.',
     )
     args = parser.parse_args()

@@ -56,21 +56,22 @@ class MAPPOModel(nn.Module):
             state_enemy_mask: torch.Tensor,
             policy_state: torch.Tensor,
             value_state: torch.Tensor,
+            medivac_mask: torch.Tensor,
             avail_actions: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         # Policy Core
-        policy_embeds, _, enemy_attn = self.policy_encoder(
-            obs_own, obs_allies, obs_enemies, obs_ally_mask, obs_enemy_mask
+        policy_embeds, target_embeds = self.policy_encoder(
+            obs_own, obs_allies, obs_enemies, obs_ally_mask, obs_enemy_mask, medivac_mask,
         )
         policy_embeds, policy_state = self.policy_rnn(policy_embeds.unsqueeze(1), policy_state.unsqueeze(0))
         policy_embeds, policy_state = policy_embeds.squeeze(1), policy_state.squeeze(0)
         policy_embeds = self.policy_rnn_norm(policy_embeds)
         # Policy Head
-        policy_logits = self.policy_head(policy_embeds, enemy_attn)
+        policy_logits = self.policy_head(policy_embeds, target_embeds)
         policy_logits -= (1.0 - avail_actions.float()) * 1e8
         # Value Core
-        value_embeds, _, _ = self.value_encoder(
-            state_own, state_allies, state_enemies, state_ally_mask, state_enemy_mask,
+        value_embeds, _ = self.value_encoder(
+            state_own, state_allies, state_enemies, state_ally_mask, state_enemy_mask, medivac_mask,
         )
         value_embeds, value_state = self.value_rnn(value_embeds.unsqueeze(1), value_state.unsqueeze(0))
         value_embeds, value_state = value_embeds.squeeze(1), value_state.squeeze(0)
@@ -91,20 +92,21 @@ class MAPPOModel(nn.Module):
             state_enemy_mask: torch.Tensor,
             policy_state: torch.Tensor,
             value_state: torch.Tensor,
+            medivac_mask: torch.Tensor,
             avail_actions: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         # Policy Core
-        policy_embeds, _, enemy_attn = self.policy_encoder(
-            obs_own, obs_allies, obs_enemies, obs_ally_mask, obs_enemy_mask
+        policy_embeds, target_embeds = self.policy_encoder(
+            obs_own, obs_allies, obs_enemies, obs_ally_mask, obs_enemy_mask, medivac_mask
         )
         policy_embeds, policy_state = self.policy_rnn(policy_embeds, policy_state)
         policy_embeds = self.policy_rnn_norm(policy_embeds)
         # Policy Head
-        logits = self.policy_head(policy_embeds, enemy_attn)
+        logits = self.policy_head(policy_embeds, target_embeds)
         logits -= (1.0 - avail_actions.float()) * 1e8
         # Value Core
-        value_embeds, _, _ = self.value_encoder(
-            state_own, state_allies, state_enemies, state_ally_mask, state_enemy_mask
+        value_embeds, _ = self.value_encoder(
+            state_own, state_allies, state_enemies, state_ally_mask, state_enemy_mask, medivac_mask
         )
         value_embeds, value_state = self.value_rnn(value_embeds, value_state)
         value_embeds = self.value_rnn_norm(value_embeds)
@@ -183,6 +185,7 @@ class MAPPOAgent(BRLAgent):
         obs_enemies = obs['enemy']
         obs_ally_mask = obs['ally_mask']
         obs_enemy_mask = obs['enemy_mask']
+        medivac_mask = obs['medivac_mask']
         # State
         global_obs: TensorDict = batch['observation', 'state'].flatten(0, 1)
         state_own = torch.concat([global_obs['own'], global_obs['last_action'][:, 0]], dim=-1)
@@ -206,6 +209,7 @@ class MAPPOAgent(BRLAgent):
             state_enemy_mask,
             policy_state,
             value_state,
+            medivac_mask,
             action_mask,
         )
         return logits.reshape(B, A, -1), policy_state.reshape(B, A, -1), value_state.reshape(B, A, -1)
@@ -226,6 +230,7 @@ class MAPPOAgent(BRLAgent):
         obs_enemies = obs['enemy']
         obs_ally_mask = obs['ally_mask']
         obs_enemy_mask = obs['enemy_mask']
+        medivac_mask = obs['medivac_mask']
         # State
         global_obs = batch['observation', 'state']
         state_own = torch.concat([global_obs['own'], global_obs['last_action'][:, :, 0]], dim=-1)
@@ -249,6 +254,7 @@ class MAPPOAgent(BRLAgent):
             state_enemy_mask,
             policy_state,
             value_state,
+            medivac_mask,
             action_mask,
         )
         return logits, value, value_logits
@@ -288,6 +294,7 @@ class MAPPOAgent(BRLAgent):
         obs_enemies = obs['enemy']
         obs_ally_mask = obs['ally_mask']
         obs_enemy_mask = obs['enemy_mask']
+        medivac_mask = obs['medivac_mask']
         # State
         global_obs = batch['observation', 'state']
         state_own = torch.concat([global_obs['own'], global_obs['last_action'][:, :, 0]], dim=-1)
@@ -311,6 +318,7 @@ class MAPPOAgent(BRLAgent):
             state_enemy_mask,
             policy_state,
             value_state,
+            medivac_mask,
             action_mask,
         )
         # Policy Mask
