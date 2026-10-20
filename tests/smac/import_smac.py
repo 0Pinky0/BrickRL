@@ -2,7 +2,7 @@ import time
 from smac_hard.wrappers import SMACHardPvP
 from tests.smac.utils import sample_actions_from_avail
 
-render = True
+render = False
 episodes = 2
 pvp = True
 

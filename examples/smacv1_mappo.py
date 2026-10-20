@@ -27,8 +27,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument(
         '--map-name',
-        default='3s5z_vs_3s6z',
-        # default='5m_vs_6m',
+        # default='3s5z_vs_3s6z',
+        default='5m_vs_6m',
         help='SMAC map name.',
     )
     args = parser.parse_args()
@@ -70,15 +70,15 @@ if __name__ == '__main__':
     runner = BrlRunner(
         create_env,
         ppo_agent,
-        num_rollout_envs=64,
-        num_evaluate_envs=16,
+        num_rollout_envs=16,
+        num_evaluate_envs=4,
         rollout_slots_per_worker=2,
         sequence_length=16,
         sequence_overlap=burn_in_length,
         learning_batch_size=256,
         replay_period=16,
         # replay_epochs=1,
-        num_actors=4,
+        num_actors=1,
         infer_batch_size=32,
         rollout_buffer_scale=3,
         learning_rate=5e-4,
